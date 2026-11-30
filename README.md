@@ -1,7 +1,7 @@
 # lofty — Lofty marketplace CLI
 
-[![CI](https://github.com/piekstra/lofty-cli/actions/workflows/ci.yml/badge.svg)](https://github.com/piekstra/lofty-cli/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/piekstra/lofty-cli?sort=semver)](https://github.com/piekstra/lofty-cli/releases)
+[![CI](https://github.com/money-toolbelt/lofty-cli/actions/workflows/ci.yml/badge.svg)](https://github.com/money-toolbelt/lofty-cli/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/money-toolbelt/lofty-cli?sort=semver)](https://github.com/money-toolbelt/lofty-cli/releases)
 [![License: AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-blue.svg)](LICENSE)
 
 A fast, keychain-secured, agent-friendly command line for the
@@ -22,15 +22,15 @@ cleanly in scripts and agents.
 
 ```console
 # from source (recent stable Rust; MSRV 1.89)
-$ cargo install --git https://github.com/piekstra/lofty-cli --locked
+$ cargo install --git https://github.com/money-toolbelt/lofty-cli --locked
 
 # or clone + build
-$ git clone https://github.com/piekstra/lofty-cli && cd lofty-cli
+$ git clone https://github.com/money-toolbelt/lofty-cli && cd lofty-cli
 $ make install        # cargo install --path . --locked --force
 ```
 
 Prebuilt binaries for macOS, Linux and Windows are attached to each
-[release](https://github.com/piekstra/lofty-cli/releases); once installed,
+[release](https://github.com/money-toolbelt/lofty-cli/releases); once installed,
 `lofty self-update` upgrades in place.
 
 ## Quick start
@@ -415,7 +415,7 @@ $ claude mcp add lofty -- lofty mcp
 ```
 
 **Claude Desktop.** Download `lofty-<version>.mcpb` from the
-[latest release](https://github.com/piekstra/lofty-cli/releases/latest) and open it. It asks for your
+[latest release](https://github.com/money-toolbelt/lofty-cli/releases/latest) and open it. It asks for your
 API key, keeps it in Claude Desktop's settings and passes it to the bundled `lofty` as
 `$LOFTY_API_KEY`, so it touches no keychain. A key that is wrong or revoked is changed in the
 extension's settings, and the tools say so. A non-empty `$LOFTY_API_KEY` wins wherever the server
