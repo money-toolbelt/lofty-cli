@@ -27,7 +27,7 @@ use config::{Config, KEYCHAIN_ACCOUNT};
 use mcp::{LiveSource, LoftyTools};
 
 const BIN: &str = "lofty";
-const REPO: &str = "piekstra/lofty-cli";
+const REPO: &str = "money-toolbelt/lofty-cli";
 
 /// Lofty marketplace from the command line — market data, order books,
 /// LP-reward programs, and (with a trading key) limit orders and AMM swaps.

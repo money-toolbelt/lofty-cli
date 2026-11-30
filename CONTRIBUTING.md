@@ -51,7 +51,7 @@ $ cargo run -- <command>
 
 ## Reporting bugs / requesting features
 
-Use the [issue templates](https://github.com/piekstra/lofty-cli/issues/new/choose).
+Use the [issue templates](https://github.com/money-toolbelt/lofty-cli/issues/new/choose).
 For anything involving an account or a key, **redact** ids, balances, and the
 key itself before pasting output.
 
