@@ -356,11 +356,16 @@ fn tool_err(e: CliError, account: &Account) -> ToolError {
         CliError::Auth(m) if key_is_passed_in => {
             ToolError::auth(m).with_fix(CORRECT_THE_PASSED_KEY)
         }
-        // The command that fixes it is the server's `sign_in_command`, naming the profile too.
+        // The server's own `sign_in_command` names no profile, so this does.
         CliError::Auth(m) => ToolError::auth(match profile {
             Some(p) if !m.contains(&format!("`{p}`")) => format!("profile `{p}`: {m}"),
             _ => m,
-        }),
+        })
+        .with_fix(format!(
+            "Ask the user to run `{}` in a terminal, then call the tool again. Tools never sign in \
+             or create credentials themselves",
+            sign_in(profile.unwrap_or("<NAME>"))
+        )),
         CliError::NotFound(m) => ToolError::not_found(format!("Lofty has no such record: {m}"))
             .with_fix("Check property_id against lofty_account or lofty.ai, then call again"),
         // Not a read, which has a reason (above), and not a bad key.
@@ -773,11 +778,11 @@ impl<S: Source> LoftyTools<S> {
 }
 
 impl<S: Source> Toolset for LoftyTools<S> {
-    /// Made anew for each error, so its sign-in command names the profile as it is called now.
+    /// Names no profile: the instructions made from it are given once, at the start, and the
+    /// name can be another account's by the time they are followed. `tool_err` names it.
     fn server(&self) -> Server {
         let server = Server::new("lofty", env!("CARGO_PKG_VERSION"), "Lofty", "lofty");
         let server = match self.source.account() {
-            Account::Profile(name) => server.sign_in_command(sign_in(&name)),
             // Nothing here is signed in with a command: the key is set where the server is.
             Account::Env(_) => server.hosted(
                 "through the open-source `lofty` command-line tool; credentials stay on the \
@@ -785,7 +790,7 @@ impl<S: Source> Toolset for LoftyTools<S> {
                 "ask the user to correct the API key in the Claude Desktop extension's settings, \
                  or in the variable --key-from-env names where the server is started",
             ),
-            Account::Unneeded => server.sign_in_command(sign_in("<NAME>")),
+            Account::Profile(_) | Account::Unneeded => server.sign_in_command(sign_in("<NAME>")),
         };
         server.instructions(
             "These tools are read-only: none can place or cancel an order or swap, whatever \

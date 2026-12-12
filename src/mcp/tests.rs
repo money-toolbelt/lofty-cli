@@ -798,7 +798,8 @@ fn a_missing_or_rejected_key_names_the_one_command_that_fixes_it() {
     }
 }
 
-/// Every account's instructions say how its own key is fixed, and only that.
+/// Every account's instructions say how its own key is fixed, and only that. A profile is
+/// not named there: they are given once, and it can be renamed.
 #[test]
 fn the_instructions_name_the_accounts_own_fix() {
     let for_account = |account| {
@@ -809,7 +810,7 @@ fn the_instructions_name_the_accounts_own_fix() {
     };
     let of_profile = for_account(Account::Profile("home".into()));
     assert!(
-        of_profile.contains("`lofty --profile home auth login --overwrite`"),
+        of_profile.contains("`lofty --profile <NAME> auth login --overwrite`"),
         "{of_profile}"
     );
     let of_variable = for_account(Account::Env(KEY_VAR.into()));
@@ -995,6 +996,15 @@ fn a_server_serves_the_profile_it_was_started_for() {
     store_key(&store(), &keys, &home, &Secret::new(dummy_key())).unwrap();
     let account = Account::Profile("home".into());
     let server = LiveSource::with_keys(store(), account, Some(keys)).unwrap();
+    let tools = LoftyTools::new(server);
+    // Given once, at the start, so they name no profile: it can be renamed.
+    let given = pk_cli_mcp::instructions(&tools);
+    assert!(
+        given.contains("`lofty --profile <NAME> auth login --overwrite`"),
+        "{given}"
+    );
+    assert!(!given.contains("home"), "{given}");
+    let server = &tools.source;
     assert!(server.open().is_ok());
 
     change(&|cfg| {
@@ -1006,7 +1016,6 @@ fn a_server_serves_the_profile_it_was_started_for() {
 
     // Every command it gives is for `main`: `home` is another account now, whose key
     // `auth login --overwrite` would replace.
-    let tools = LoftyTools::new(server);
     let says = |e: CliError| {
         let text = tools.err(e).render(&tools.server());
         assert!(!text.contains("home"), "{text}");
