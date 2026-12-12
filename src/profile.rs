@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use pk_cli_auth::profile::Slot;
 use pk_cli_auth::refresh_lock::RefreshLock;
@@ -296,10 +296,11 @@ pub struct Keys {
 
 /// Reads of a keychain item that wait at most `wait`, as `Vault::bound_key_reads` holds the
 /// vault's: one that a dialog holds up is left to answer in the background, and until it does
-/// no other is started.
+/// no other is started. An answer nobody was waiting for is good for `wait` from when it came:
+/// a later call reads again, since a sign-in or a logout can have changed the item.
 struct BoundedRead {
     wait: Duration,
-    pending: Mutex<Option<Receiver<Answer>>>,
+    pending: Mutex<Option<Receiver<(Instant, Answer)>>>,
 }
 
 type Answer = Result<Option<Secret>, CliError>;
@@ -310,7 +311,8 @@ impl BoundedRead {
         if let Some(rx) = pending.take() {
             match rx.try_recv() {
                 // What a person allowed while nobody was asking serves this call.
-                Ok(answer) => return answer,
+                Ok((came, answer)) if came.elapsed() <= self.wait => return answer,
+                Ok(_) => {}
                 Err(mpsc::TryRecvError::Empty) => {
                     *pending = Some(rx);
                     return Err(waiting_for_keychain());
@@ -321,10 +323,11 @@ impl BoundedRead {
         let (tx, rx) = mpsc::channel();
         let (keychain, account) = (Arc::clone(keychain), account.to_string());
         std::thread::spawn(move || {
-            let _ = tx.send(keychain.get(&account));
+            let answer = keychain.get(&account);
+            let _ = tx.send((Instant::now(), answer));
         });
         match rx.recv_timeout(self.wait) {
-            Ok(answer) => answer,
+            Ok((_, answer)) => answer,
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 *pending = Some(rx);
                 Err(waiting_for_keychain())
@@ -1211,6 +1214,7 @@ mod tests {
         answered: Mutex<bool>,
         bell: std::sync::Condvar,
         asked: std::sync::atomic::AtomicUsize,
+        read: std::sync::atomic::AtomicUsize,
     }
 
     impl Dialog {
@@ -1230,7 +1234,9 @@ mod tests {
             while !*answered {
                 answered = self.bell.wait(answered).unwrap();
             }
-            self.items.get(account)
+            let item = self.items.get(account);
+            self.read.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            item
         }
         fn set(&self, account: &str, value: &Secret) -> Result<(), CliError> {
             self.items.set(account, value)
@@ -1263,7 +1269,8 @@ mod tests {
             *dialog.answered.lock().unwrap() = false;
             let before = dialog.asked();
 
-            let server = keys(&dialog).bounded(Duration::from_millis(50));
+            // Long enough that a slow machine still takes the answer while it is recent.
+            let server = keys(&dialog).bounded(Duration::from_millis(500));
             for _ in 0..3 {
                 let e = server.get(&slot).err().unwrap();
                 assert_eq!(e.reason(), Some(Reason::CredentialUnreadable), "{e}");
@@ -1284,6 +1291,99 @@ mod tests {
             // The vault's key is kept; an adopted key is read on each call, so a new one
             // applies on the next.
             assert_eq!(dialog.asked() - before, 1 + usize::from(adopted));
+        }
+    }
+
+    /// An answer that came while no call was waiting, and is old by the next one, is not used:
+    /// the key it holds may have been replaced or removed since.
+    #[test]
+    fn an_old_late_answer_is_read_again() {
+        for replaced in [true, false] {
+            let tmp = Scratch::new(&format!("late-{replaced}"));
+            let dialog = Arc::new(Dialog::default());
+            let slot = Slot::Keychain(KEYCHAIN_ACCOUNT.into());
+            let keys = || {
+                Keys::new(
+                    Arc::clone(&dialog),
+                    Vault::new(Arc::clone(&dialog), tmp.0.join("vault")),
+                )
+            };
+            keys().set(&slot, &key('h')).unwrap();
+            let wait = Duration::from_millis(50);
+            let server = keys().bounded(wait);
+            server.get(&slot).err().unwrap();
+
+            // The dialog is answered with the old key, and no call takes the answer.
+            dialog.answer();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while dialog.read.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+                assert!(Instant::now() < deadline, "the read never answered");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            std::thread::sleep(wait * 4);
+
+            // Meanwhile `auth login --overwrite`, or `auth logout --forget`.
+            if replaced {
+                keys().set(&slot, &key('n')).unwrap();
+            } else {
+                assert!(keys().delete(&slot).unwrap());
+            }
+            let now = server.get(&slot).unwrap();
+            assert_eq!(
+                now.map(|k| k.expose().to_string()),
+                replaced.then(|| key('n').expose().to_string())
+            );
+        }
+    }
+
+    /// CHANGELOG, "To leave 0.3 for good": what clearing the added profiles leaves.
+    #[test]
+    fn leaving_for_good_leaves_only_the_adopted_key() {
+        let w = world("leave");
+        pre_profiles(&w);
+        w.run(ProfilesCommand::Adopt {
+            name: "home".into(),
+        })
+        .unwrap();
+        for (profile, c) in [("work", 'w'), ("third", 't')] {
+            add_signed_in(&w, profile, c);
+        }
+        assert!(w.vault_keys.get("vault-key").unwrap().is_some());
+        for profile in ["work", "third"] {
+            forget(&w.store, &w.keys, &name(profile)).unwrap();
+            w.run(ProfilesCommand::Remove {
+                name: profile.into(),
+                force: true,
+            })
+            .unwrap();
+        }
+        assert_eq!(w.names(), ["home"]);
+        assert!(w.vault_keys.get("vault-key").unwrap().is_none());
+        assert!(w.keychain.get(KEYCHAIN_ACCOUNT).unwrap().is_some());
+        let left = |dir: &Path| {
+            let mut files: Vec<String> = std::fs::read_dir(dir)
+                .unwrap()
+                .map(|f| f.unwrap().file_name().into_string().unwrap())
+                .collect();
+            files.sort();
+            files
+        };
+        assert!(left(&w.tmp.0.join("vault"))
+            .iter()
+            .all(|f| !f.ends_with(".pkv")));
+        // Every other file is named in those steps.
+        for file in left(&w.tmp.0) {
+            assert!(
+                [
+                    "config.json",
+                    "config.json.lock",
+                    BACKUP_NAME,
+                    "profiles.lock",
+                    "vault"
+                ]
+                .contains(&file.as_str()),
+                "{file}"
+            );
         }
     }
 

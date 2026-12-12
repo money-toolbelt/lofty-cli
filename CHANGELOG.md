@@ -77,7 +77,10 @@ signal.
 commands below save it first. Each block stops before it would overwrite anything when it is run a
 second time.
 
-1. Reinstall 0.2.3 (`cargo install --git https://github.com/money-toolbelt/lofty-cli --tag v0.2.3 --locked`, or its release tarball).
+1. If a launchd agent runs `lofty mcp --http`, stop it with
+   `launchctl bootout gui/$(id -u)/com.piekstra.lofty-mcp-http` and remove the
+   `<string>--profile</string>` and `<string><NAME></string>` lines from its plist: with them 0.2.x
+   exits 2 and launchd keeps restarting it. Then reinstall 0.2.3 (`cargo install --git https://github.com/money-toolbelt/lofty-cli --tag v0.2.3 --locked`, or its release tarball).
 2. Save the 0.3 config, then put the old one back if there is one. Without a
    `config.json.pre-profiles`, 0.2.x reads the 0.3 config and ignores its `profiles`:
 
@@ -100,7 +103,23 @@ second time.
    the restored label still names the old one. For the wrong account, sign in again with 0.2.x's
    `lofty auth login --overwrite`; for the right one, correct the label with
    `lofty config set username`.
-5. Callers that pass `--profile` must drop it: 0.2.x has no such flag.
+5. Callers that pass `--profile` must drop it: 0.2.x has no such flag. Start a launchd agent
+   stopped in step 1 again:
+   `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.piekstra.lofty-mcp-http.plist`.
+
+To leave 0.3 for good, first clear what 0.2.x cannot see. Its `auth logout --forget` removes only
+`config.json` and its own keychain items:
+
+1. With 0.3 still installed, for each profile added under it, run
+   `lofty --profile <NAME> auth logout --forget`, then `lofty profiles remove <NAME>`. The last one
+   takes the vault's key, the keychain item `vault-key`, with it. Leave the profile that adopted the
+   earlier sign-in alone: 0.2.x uses its key.
+2. Roll back with the steps above.
+3. Delete what is left in `~/.config/lofty`: the copies `config.json.profiles` and
+   `config.json.pre-profiles`, which can hold usernames, the lock files `config.json.lock` and
+   `profiles.lock`, and the `vault` folder. The vault should hold no `.pkv` file by now; one that is
+   there is a key no profile names, and goes with the folder. In that case `vault-key` stays in the
+   keychain, service `piekstra.lofty`, and opens nothing any more: delete it in Keychain Access.
 
 To come back to 0.3 with the profiles as they were:
 
@@ -124,7 +143,8 @@ To come back to 0.3 with the profiles as they were:
    check that it is the account you expect: the restored `username` does not follow a sign-in made
    under 0.2.x. For the wrong account, run `lofty --profile <NAME> auth login --overwrite`; for the
    right one, correct the label with `lofty --profile <NAME> config set username`.
-5. Callers pass `--profile` again.
+5. Callers pass `--profile` again. Put the two `<string>` lines back in the launchd agent's plist and
+   reload it the same way, with `launchctl bootout` and `launchctl bootstrap`.
 
 ## 0.2.3 — 2026-11-04
 

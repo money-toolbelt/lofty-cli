@@ -14,8 +14,13 @@ in a public issue.
 `~/.config/lofty/config.json` holds no secret, but it holds your profile names and, if you set
 one, each profile's `username` (your account's email). `config.json.pre-profiles` beside it is a
 copy of the config as a `lofty` before 0.3 last left it: its `base_url` and `username`, never a key.
-Both are owner-only. `auth logout --forget` and `profiles remove` of the profile that adopted the
-earlier sign-in take its username out of both, and delete the copy when it holds nothing else.
+`config.json.profiles` is there only after a rollback to 0.2.x by the steps in
+[CHANGELOG.md](CHANGELOG.md): a copy of the 0.3 config, with every profile's name and `username`.
+All are owner-only. `auth logout --forget` and `profiles remove` of the profile that adopted the
+earlier sign-in take its username out of the first two, and delete `config.json.pre-profiles` when it
+holds nothing else. No `lofty` command changes `config.json.profiles`: coming back to 0.3 moves it into
+place. 0.2.x removes neither copy, and none of the keys in the vault, so to leave 0.3 for good follow
+"To leave 0.3 for good" in the CHANGELOG.
 
 Secrets never go on argv, in a log or in a file in this repository. Config is non-secret, and
 comes from `~/.config/lofty`; nothing in a working directory is read.
