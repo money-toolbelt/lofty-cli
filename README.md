@@ -74,7 +74,7 @@ $ lofty profiles adopt home                   # name the key stored before profi
 (service `piekstra.lofty`). `lofty profiles adopt <NAME>` names it as a profile once. The item
 is not moved or renamed, so the keychain's Always Allow grant carries over; adopt itself looks
 for the item without raising a keychain dialog. Profiles added after it keep their keys in the
-vault. The config as 0.2 left it is copied once to `config.json.pre-profiles`, to go back with;
+vault. The config as 0.2 last left it is copied to `config.json.pre-profiles`, to go back with;
 it can hold your username, which `auth logout --forget` and `profiles remove` of the adopted
 profile take out of it.
 

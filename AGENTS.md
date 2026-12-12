@@ -59,7 +59,7 @@ Run `make verify` before considering a change done — it's exactly what CI runs
   (vault entry `<profile>/api-key`, or the pre-profiles keychain item `api-key` for the
   profile that adopted it), per-profile settings (`username`), and the `profiles` command's
   `ProfileHost`. **Every config write goes through `profile::update`** (cli-common's locked
-  `ConfigStore::update`, plus the one-time backup), never `load` then `save`: do keychain,
+  `ConfigStore::update`, plus the copy of a config from before profiles), never `load` then `save`: do keychain,
   network and prompt work first, then check again in the closure what it relied on. `lofty mcp` serves one account named at its start: `--profile <NAME>`,
   or `--key-from-env <VAR>`, which is how the `.mcpb` passes its key. With neither or both
   it does not start, and no environment variable is read unless that flag names it.

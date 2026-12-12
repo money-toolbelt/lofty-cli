@@ -51,8 +51,8 @@ pub fn username(cfg: &Config, name: &ProfileName) -> Result<Option<String>, CliE
     }))
 }
 
-/// The copy of the config taken before this version first changes it, so an older
-/// `lofty` can be put back (CHANGELOG, "Rolling back").
+/// The copy of the config as the last `lofty` from before profiles left it, so that one can
+/// be put back (CHANGELOG, "Rolling back").
 pub const BACKUP_NAME: &str = "config.json.pre-profiles";
 
 fn config_dir(store: &ConfigStore) -> Result<PathBuf, CliError> {
@@ -74,28 +74,25 @@ fn pre_profiles_config(path: &Path) -> Result<Option<String>, CliError> {
     Ok((!has_profiles).then_some(text))
 }
 
-/// Copy the config to [`BACKUP_NAME`] once, before the first write by a `lofty` that has
-/// profiles: only while the file holds no `profiles` yet and no backup exists. Owner-only,
-/// like the config. Every config write calls it under the config's lock, just before the
-/// new file replaces the old one.
-fn backup_once(store: &ConfigStore) -> Result<(), CliError> {
+/// Copy a config that a `lofty` from before profiles wrote to [`BACKUP_NAME`], whole or not
+/// at all, owner-only, in place of any earlier copy: after a rollback and a second upgrade
+/// the older copy is out of date. A file this version wrote is never copied
+/// ([`pre_profiles_config`]), so the copy stands until an earlier version writes again.
+/// Every config write calls it under the config's lock, just before the new file replaces
+/// the old one; a write that then fails copies the same file when it is run again.
+fn back_up_pre_profiles(store: &ConfigStore) -> Result<(), CliError> {
     let path = store.path()?;
     let backup = path.with_file_name(BACKUP_NAME);
-    if backup.exists() {
-        return Ok(());
-    }
     let Some(text) = pre_profiles_config(&path)? else {
         return Ok(());
     };
-    match private_file::write(&backup, text.as_bytes(), Replace::Never) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
-        Err(e) => Err(CliError::Other(format!(
+    private_file::write(&backup, text.as_bytes(), Replace::Always).map_err(|e| {
+        CliError::Other(format!(
             "backing up {} to {}: {e}",
             path.display(),
             backup.display()
-        ))),
-    }
+        ))
+    })
 }
 
 /// Take the earlier sign-in's username, an email address, out of [`BACKUP_NAME`]: called
@@ -129,7 +126,7 @@ fn scrub_backup(store: &ConfigStore) -> Result<(), CliError> {
 }
 
 /// The one way this CLI writes its config: [`ConfigStore::update`], the locked
-/// read-modify-write, with [`backup_once`] before the write. Keep `change` free of network,
+/// read-modify-write, with [`back_up_pre_profiles`] before the write. Keep `change` free of network,
 /// keychain and prompts: do those first, and check again in `change` what they relied on.
 pub fn update<R>(
     store: &ConfigStore,
@@ -137,7 +134,7 @@ pub fn update<R>(
 ) -> Result<R, CliError> {
     store.update(|cfg: &mut Config| {
         let out = change(cfg)?;
-        backup_once(store)?;
+        back_up_pre_profiles(store)?;
         Ok(out)
     })
 }
@@ -443,7 +440,7 @@ impl ProfileHost for Host<'_> {
             |cfg: &mut Config| &mut cfg.profiles,
             &mut |profiles| {
                 change(profiles)?;
-                backup_once(self.store)
+                back_up_pre_profiles(self.store)
             },
         )
     }
@@ -815,8 +812,8 @@ mod tests {
         assert!(!again.key_removed);
     }
 
-    /// Review item 2: the config as an older `lofty` wrote it is kept once, before the
-    /// first write, and never overwritten.
+    /// Review item 2: the config as an older `lofty` wrote it is kept before the first
+    /// write, and no file this version wrote is copied over it.
     #[test]
     fn the_first_write_keeps_the_pre_profiles_config() {
         let w = world("backup");
@@ -844,6 +841,48 @@ mod tests {
         })
         .unwrap();
         assert_eq!(std::fs::read_to_string(&backup).unwrap(), before);
+    }
+
+    /// Upgrade, roll back to the copy, change settings there, upgrade again: the copy is what
+    /// the earlier version left last, also when the write after it fails and is run again.
+    #[test]
+    fn a_second_upgrade_replaces_the_pre_profiles_copy() {
+        let w = world("backup-again");
+        let (config, backup) = (w.tmp.0.join("config.json"), w.tmp.0.join(BACKUP_NAME));
+        let read = |p: &Path| std::fs::read_to_string(p).unwrap();
+        let set = |url: &str| {
+            update(&w.store, |cfg| {
+                cfg.base_url = Some(url.into());
+                Ok(())
+            })
+        };
+        std::fs::write(&config, r#"{"username": "first@example.com"}"#).unwrap();
+        set("https://one.example.com").unwrap();
+        assert!(read(&backup).contains("first@"));
+
+        std::fs::copy(&backup, &config).unwrap();
+        let newer = r#"{"username": "second@example.com"}"#;
+        std::fs::write(&config, newer).unwrap();
+
+        // The copy is taken and the write after it does not happen.
+        w.store
+            .update(|_: &mut Config| {
+                back_up_pre_profiles(&w.store)?;
+                Err::<(), _>(CliError::Other("stopped".into()))
+            })
+            .unwrap_err();
+        assert_eq!((read(&backup), read(&config)), (newer.into(), newer.into()));
+
+        for url in ["https://two.example.com", "https://three.example.com"] {
+            set(url).unwrap();
+            assert_eq!(read(&backup), newer);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&backup).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
     }
 
     /// The backup names the account, so a forget or a remove of the adopted profile takes

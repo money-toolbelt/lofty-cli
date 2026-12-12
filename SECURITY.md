@@ -13,7 +13,7 @@ in a public issue.
 
 `~/.config/lofty/config.json` holds no secret, but it holds your profile names and, if you set
 one, each profile's `username` (your account's email). `config.json.pre-profiles` beside it is a
-copy of the config as a `lofty` before 0.3 left it: its `base_url` and `username`, never a key.
+copy of the config as a `lofty` before 0.3 last left it: its `base_url` and `username`, never a key.
 Both are owner-only. `auth logout --forget` and `profiles remove` of the profile that adopted the
 earlier sign-in take its username out of both, and delete the copy when it holds nothing else.
 

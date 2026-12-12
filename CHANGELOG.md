@@ -29,9 +29,10 @@ signal.
   when no other key is left: another profile's, or the pre-profiles key while no profile has
   adopted it. A pre-profiles key is never removed by another profile's logout.
   The vault's own key goes with the vault's last entry.
-- The first time this version writes the config, it copies it to
-  `~/.config/lofty/config.json.pre-profiles` (owner-only, once, and only a config an earlier
-  version wrote). `auth logout --forget` and `profiles remove` of the adopted profile take the
+- Before this version replaces a config an earlier version wrote, it copies it to
+  `~/.config/lofty/config.json.pre-profiles` (owner-only). After a rollback and a second upgrade
+  the copy is replaced, so it is always what the earlier version left last; a config this version
+  wrote is never copied over it. `auth logout --forget` and `profiles remove` of the adopted profile take the
   username out of the copy, and delete it when it holds nothing else.
 - `profiles add` says so when the config shows a sign-in from before profiles that no profile has
   adopted.
