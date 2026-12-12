@@ -56,8 +56,9 @@ their way to Claude. Who holds what, and what a leaked token can do, is in the c
 [threat model](https://github.com/piekstra/cli-common/blob/main/connector/README.md#threat-model).
 
 `lofty --profile <NAME> auth logout --forget` removes that profile's API key and username, and
-`mcp-http-token`; the profile's name and every other profile stay (`lofty profiles remove <NAME>`
-removes a profile and its key). A server already running
+`mcp-http-token` when no other key is left (another profile's, or a pre-profiles key no profile has
+adopted yet, which a logout never removes); the profile's name and every other profile stay
+(`lofty profiles remove <NAME>` removes a profile and its key). A server already running
 keeps the token it started with and goes on answering, without a key, until it is stopped; plain
 `auth logout` clears nothing. To revoke the connector's access and keep serving, run `lofty mcp
 --new-token --overwrite` and restart the server (`launchctl kickstart -k gui/$(id

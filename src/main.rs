@@ -311,7 +311,7 @@ fn auth(
                     eprintln!("key verified against /account/balance");
                 }
             }
-            keys.set(&slot, &secret)?;
+            profile::lock(store)?.hold(|| keys.set(&slot, &secret))?;
             if !cli.common.quiet {
                 eprintln!("API key stored for profile `{profile}`");
             }
@@ -327,23 +327,25 @@ fn auth(
         }
         AuthCmd::Logout(args) => {
             if args.forget {
-                keys.delete(&slot)?;
-                let token_removed = keys.delete_item(pk_cli_mcp::HTTP_TOKEN_ACCOUNT)?;
-                // The profile's own settings, and for the adopted profile the top-level
-                // username it used; the profile's name, and every other profile, stay.
-                let mut cfg: Config = store.load()?;
-                cfg.profiles
-                    .set_settings(profile, &ProfileSettings::default())?;
-                if cfg.profiles.legacy_owner() == Some(profile) {
-                    cfg.username = None;
-                }
-                store.save(&cfg)?;
+                let done = profile::forget(store, &keys, profile)?;
                 if !cli.common.quiet {
                     eprintln!(
-                        "API key and settings of profile `{profile}` removed; \
-                         `{BIN} profiles remove {profile}` removes the name too"
+                        "API key and settings of profile `{profile}` {}; \
+                         `{BIN} profiles remove {profile}` removes the name too",
+                        if done.key_removed {
+                            "removed"
+                        } else {
+                            "cleared (no key was stored)"
+                        }
                     );
-                    eprintln!("{}", pk_cli_mcp::forget_note(BIN, token_removed));
+                    if done.kept_for.is_empty() {
+                        eprintln!("{}", pk_cli_mcp::forget_note(BIN, done.token_removed));
+                    } else {
+                        eprintln!(
+                            "the `{BIN} mcp --http` token was kept: {} still hold a key",
+                            done.kept_for.join(", ")
+                        );
+                    }
                 }
             } else if !cli.common.quiet {
                 eprintln!("nothing session-scoped to clear (API keys are stateless); use --forget to remove the stored key and the connector token");
@@ -355,7 +357,7 @@ fn auth(
                 return Err(already());
             }
             let secret = args.source.read(None)?;
-            keys.set(&slot, &secret)?;
+            profile::lock(store)?.hold(|| keys.set(&slot, &secret))?;
             if !cli.common.quiet {
                 eprintln!("API key stored for profile `{profile}`");
             }
@@ -409,7 +411,7 @@ fn config_cmd(
                 "username" => set_username(&mut cfg, Some(value.clone()))?,
                 other => return Err(unknown_key(other)),
             }
-            store.save(&cfg)
+            profile::save(store, &cfg)
         }
         ConfigCmd::Unset { key } => {
             let mut cfg: Config = store.load()?;
@@ -418,7 +420,7 @@ fn config_cmd(
                 "username" => set_username(&mut cfg, None)?,
                 other => return Err(unknown_key(other)),
             }
-            store.save(&cfg)
+            profile::save(store, &cfg)
         }
     }
 }

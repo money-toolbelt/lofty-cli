@@ -6,7 +6,10 @@
 //! which keeps reading that keychain item (`piekstra.lofty`, account `api-key`) where it has
 //! always been, so its Always Allow grant carries over.
 
+use std::path::{Path, PathBuf};
+
 use pk_cli_auth::profile::Slot;
+use pk_cli_auth::refresh_lock::RefreshLock;
 use pk_cli_auth::vault::{keychain_for, KeyStore, ProfileMove, Vault};
 use pk_cli_config::profile::command::ProfileHost;
 use pk_cli_config::profile::{ProfileName, Profiles};
@@ -47,6 +50,137 @@ pub fn username(cfg: &Config, name: &ProfileName) -> Result<Option<String>, CliE
     }))
 }
 
+/// The copy of the config taken before this version first changes it, so an older
+/// `lofty` can be put back (CHANGELOG, "Rolling back").
+pub const BACKUP_NAME: &str = "config.json.pre-profiles";
+
+fn config_dir(store: &ConfigStore) -> Result<PathBuf, CliError> {
+    let path = store.path()?;
+    Ok(path.parent().map(Path::to_path_buf).unwrap_or_default())
+}
+
+/// Copy the config to [`BACKUP_NAME`] once, before the first write by a `lofty` that has
+/// profiles: only while the file holds no `profiles` yet and no backup exists. Owner-only,
+/// like the config. Called before every config write.
+pub fn backup_once(store: &ConfigStore) -> Result<(), CliError> {
+    let path = store.path()?;
+    let backup = path.with_file_name(BACKUP_NAME);
+    if backup.exists() {
+        return Ok(());
+    }
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => {
+            return Err(CliError::Other(format!(
+                "reading {} to back it up: {e}",
+                path.display()
+            )))
+        }
+    };
+    let has_profiles = serde_json::from_str::<serde_json::Value>(&text)
+        .ok()
+        .is_some_and(|v| v.get("profiles").is_some());
+    if has_profiles {
+        return Ok(());
+    }
+    let mut open = std::fs::OpenOptions::new();
+    open.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
+    let written = open.open(&backup).and_then(|mut f| {
+        use std::io::Write;
+        f.write_all(text.as_bytes())?;
+        f.sync_all()
+    });
+    match written {
+        Ok(()) => Ok(()),
+        // Another run made it first: theirs is the same file.
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(e) => Err(CliError::Other(format!(
+            "backing up {} to {}: {e}",
+            path.display(),
+            backup.display()
+        ))),
+    }
+}
+
+/// [`backup_once`], then save.
+pub fn save(store: &ConfigStore, cfg: &Config) -> Result<(), CliError> {
+    backup_once(store)?;
+    store.save(cfg)
+}
+
+/// The lock that a key write and `auth logout --forget` hold, so a forget sees every key
+/// written before it decides what is still in use: `profiles.lock` beside the config.
+pub fn lock(store: &ConfigStore) -> Result<RefreshLock, CliError> {
+    let dir = config_dir(store)?;
+    let mut create = std::fs::DirBuilder::new();
+    create.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut create, 0o700);
+    create
+        .create(&dir)
+        .map_err(|e| CliError::Other(format!("creating {}: {e}", dir.display())))?;
+    Ok(RefreshLock::at(dir.join("profiles.lock")))
+}
+
+/// What `auth logout --forget` did.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Forgotten {
+    /// The profile's key was there and is gone.
+    pub key_removed: bool,
+    /// The connector's bearer token was removed: no other key is left for it to serve.
+    pub token_removed: bool,
+    /// Why the token was kept: the profiles that still hold a key, and `api-key` when the
+    /// pre-profiles key is there and no profile has adopted it yet.
+    pub kept_for: Vec<String>,
+}
+
+/// `auth logout --forget` for `profile`: its key, its settings (and for the adopted profile
+/// the top-level username), and the connector's token only when no other key remains,
+/// counting a pre-profiles key no profile has adopted yet as one that does. The check and
+/// the removals run under [`lock`], with the config read again inside it, so a key or a
+/// profile added meanwhile is seen. The profile's name stays.
+pub fn forget(
+    store: &ConfigStore,
+    keys: &Keys,
+    profile: &ProfileName,
+) -> Result<Forgotten, CliError> {
+    lock(store)?.hold(|| {
+        let mut cfg: Config = store.load()?;
+        let profile = pk_cli_config::profile::require(Some(profile.as_str()), &cfg.profiles, BIN)?;
+        let key_removed = keys.delete(&slot(&cfg, &profile))?;
+        let mut kept_for = Vec::new();
+        for name in cfg.profiles.names() {
+            if *name != profile && keys.holds(&slot(&cfg, name))? {
+                kept_for.push(name.to_string());
+            }
+        }
+        if cfg.profiles.legacy_owner().is_none()
+            && keys.holds(&Slot::Keychain(KEYCHAIN_ACCOUNT.into()))?
+        {
+            kept_for.push(KEYCHAIN_ACCOUNT.to_string());
+        }
+        let token_removed = if kept_for.is_empty() {
+            keys.delete_item(pk_cli_mcp::HTTP_TOKEN_ACCOUNT)?
+        } else {
+            false
+        };
+        cfg.profiles
+            .set_settings(&profile, &ProfileSettings::default())?;
+        if cfg.profiles.legacy_owner() == Some(&profile) {
+            cfg.username = None;
+        }
+        save(store, &cfg)?;
+        Ok(Forgotten {
+            key_removed,
+            token_removed,
+            kept_for,
+        })
+    })
+}
+
 /// The keychain (the pre-profiles item, and the vault's key) and the vault.
 pub struct Keys {
     keychain: Box<dyn KeyStore>,
@@ -82,6 +216,20 @@ impl Keys {
         match slot {
             Slot::Keychain(account) => self.keychain.set(account, value),
             Slot::Vault(entry) => self.vault.put(entry, value),
+        }
+    }
+
+    /// Whether a key is there, without reading it where that can be avoided: a vault
+    /// entry by its file, a keychain item quietly (an item that needs a person to read
+    /// is there all the same). Only a store that cannot answer quietly is read.
+    pub fn holds(&self, slot: &Slot) -> Result<bool, CliError> {
+        match slot {
+            Slot::Keychain(account) => Ok(match self.keychain.get_quiet(account)? {
+                QuietRead::Found(_) | QuietRead::NeedsPerson => true,
+                QuietRead::Absent | QuietRead::AbsentLocked => false,
+                _ => self.keychain.get(account)?.is_some(),
+            }),
+            Slot::Vault(entry) => self.vault.contains(entry),
         }
     }
 
@@ -132,9 +280,12 @@ impl ProfileHost for Host<'_> {
     fn save(&self, profiles: &Profiles) -> Result<(), CliError> {
         let mut cfg: Config = self.store.load()?;
         cfg.profiles = profiles.clone();
-        self.store.save(&cfg)
+        save(self.store, &cfg)
     }
 
+    /// Re-runnable: the command has already checked that `to` is free in the config, and
+    /// `Vault::rename_profile` checks the vault before it writes, finishes an entry already
+    /// copied by only deleting its source, and finds nothing to do once all have moved.
     fn rename_data(&self, from: &ProfileName, to: &ProfileName) -> Result<(), CliError> {
         // This CLI keeps no browser profile. An adopted key stays where it is: the
         // profile points at it, whatever its name.
@@ -147,17 +298,18 @@ impl ProfileHost for Host<'_> {
         Ok(())
     }
 
+    /// Re-runnable: each step treats what is already gone as done, and the profile stays
+    /// in the config until all of them have run, so `profiles remove` run again after a
+    /// failure finishes. Vault entries first, then the adopted keychain item, then the
+    /// top-level username that item's sign-in used.
     fn remove_data(&self, name: &ProfileName, legacy: Option<&str>) -> Result<(), CliError> {
-        if let Some(account) = legacy {
-            self.keys.keychain.delete(account)?;
-        }
         let moved = self.keys.vault.remove_profile(name.as_str())?;
         self.note(moved);
-        // The adopted profile's username was the top-level one.
-        if legacy.is_some() {
+        if let Some(account) = legacy {
+            self.keys.keychain.delete(account)?;
             let mut cfg: Config = self.store.load()?;
             if cfg.username.take().is_some() {
-                self.store.save(&cfg)?;
+                save(self.store, &cfg)?;
             }
         }
         Ok(())
@@ -167,11 +319,7 @@ impl ProfileHost for Host<'_> {
         // Before profiles the key was the keychain item `api-key` in `piekstra.lofty`.
         // Look without a dialog: an item that needs a person to read is there all the
         // same. Only a store that cannot answer quietly is read, which may ask once.
-        let present = match self.keys.keychain.get_quiet(KEYCHAIN_ACCOUNT)? {
-            QuietRead::Found(_) | QuietRead::NeedsPerson => true,
-            QuietRead::Absent | QuietRead::AbsentLocked => false,
-            _ => self.keys.keychain.get(KEYCHAIN_ACCOUNT)?.is_some(),
-        };
+        let present = self.keys.holds(&Slot::Keychain(KEYCHAIN_ACCOUNT.into()))?;
         Ok(present.then(|| KEYCHAIN_ACCOUNT.to_string()))
     }
 }
@@ -223,9 +371,12 @@ mod tests {
     }
 
     struct World {
-        _tmp: Scratch,
+        tmp: Scratch,
         store: ConfigStore,
+        /// The pre-profiles item and the connector token.
         keychain: Arc<MemoryKeys>,
+        /// The vault's key, kept apart so a test can cut off one store and not the other.
+        vault_keys: Arc<MemoryKeys>,
         keys: Keys,
     }
 
@@ -233,12 +384,14 @@ mod tests {
         let tmp = Scratch::new(tag);
         let store = ConfigStore::new(BIN).with_override(Some(tmp.0.join("config.json")));
         let keychain = Arc::new(MemoryKeys::new());
-        let vault = Vault::new(Arc::clone(&keychain), tmp.0.join("vault"));
+        let vault_keys = Arc::new(MemoryKeys::new());
+        let vault = Vault::new(Arc::clone(&vault_keys), tmp.0.join("vault"));
         let keys = Keys::new(Arc::clone(&keychain), vault);
         World {
-            _tmp: tmp,
+            tmp,
             store,
             keychain,
+            vault_keys,
             keys,
         }
     }
@@ -406,6 +559,232 @@ mod tests {
         let cfg = w.cfg();
         assert!(cfg.profiles.is_empty());
         assert!(cfg.username.is_none());
+    }
+
+    /// A sign-in from before profiles: the item, and the top-level username.
+    fn pre_profiles(w: &World) {
+        w.keychain.set(KEYCHAIN_ACCOUNT, &key('a')).unwrap();
+        w.store
+            .save(&Config {
+                username: Some("owner@example.com".into()),
+                ..Config::default()
+            })
+            .unwrap();
+    }
+
+    fn add_signed_in(w: &World, name: &str, c: char) {
+        w.run(ProfilesCommand::Add { name: name.into() }).unwrap();
+        let cfg = w.cfg();
+        w.keys
+            .set(&slot(&cfg, &super::tests::name(name)), &key(c))
+            .unwrap();
+    }
+
+    fn token() -> Secret {
+        Secret::new("t".repeat(64))
+    }
+
+    /// Review item 1: a forget never takes the pre-profiles key with it while no profile
+    /// has adopted it, and keeps the connector token for it.
+    #[test]
+    fn forget_keeps_an_unadopted_pre_profiles_key_and_the_token() {
+        let w = world("forget-unadopted");
+        pre_profiles(&w);
+        w.keychain
+            .set(pk_cli_mcp::HTTP_TOKEN_ACCOUNT, &token())
+            .unwrap();
+        add_signed_in(&w, "work", 'w');
+
+        let done = forget(&w.store, &w.keys, &name("work")).unwrap();
+        assert_eq!(
+            done,
+            Forgotten {
+                key_removed: true,
+                token_removed: false,
+                kept_for: vec![KEYCHAIN_ACCOUNT.to_string()],
+            }
+        );
+        assert!(w.keychain.get(KEYCHAIN_ACCOUNT).unwrap().is_some());
+        assert!(w
+            .keychain
+            .get(pk_cli_mcp::HTTP_TOKEN_ACCOUNT)
+            .unwrap()
+            .is_some());
+        assert!(w
+            .keys
+            .get(&Slot::Vault("work/api-key".into()))
+            .unwrap()
+            .is_none());
+        // The name stays, and the top-level username is not this profile's to clear.
+        assert_eq!(w.names(), ["work"]);
+        assert_eq!(w.cfg().username.as_deref(), Some("owner@example.com"));
+    }
+
+    #[test]
+    fn forget_keeps_the_token_while_another_profile_holds_a_key_and_removes_it_after() {
+        let w = world("forget-token");
+        pre_profiles(&w);
+        w.run(ProfilesCommand::Adopt {
+            name: "home".into(),
+        })
+        .unwrap();
+        add_signed_in(&w, "work", 'w');
+        w.keychain
+            .set(pk_cli_mcp::HTTP_TOKEN_ACCOUNT, &token())
+            .unwrap();
+
+        // The adopted profile: its item and the top-level username go; work keeps the token.
+        let done = forget(&w.store, &w.keys, &name("home")).unwrap();
+        assert!(done.key_removed && !done.token_removed);
+        assert_eq!(done.kept_for, ["work"]);
+        assert!(w.keychain.get(KEYCHAIN_ACCOUNT).unwrap().is_none());
+        assert!(w.cfg().username.is_none());
+
+        // The last key: the token goes with it.
+        let done = forget(&w.store, &w.keys, &name("work")).unwrap();
+        assert!(done.key_removed && done.token_removed);
+        assert!(done.kept_for.is_empty());
+        // Both names stay; forgetting again finds nothing and is not an error.
+        assert_eq!(w.names(), ["home", "work"]);
+        let again = forget(&w.store, &w.keys, &name("work")).unwrap();
+        assert!(!again.key_removed);
+    }
+
+    /// Review item 2: the config as an older `lofty` wrote it is kept once, before the
+    /// first write, and never overwritten.
+    #[test]
+    fn the_first_write_keeps_the_pre_profiles_config() {
+        let w = world("backup");
+        pre_profiles(&w);
+        let before = std::fs::read_to_string(w.tmp.0.join("config.json")).unwrap();
+        w.run(ProfilesCommand::Adopt {
+            name: "home".into(),
+        })
+        .unwrap();
+        let backup = w.tmp.0.join(BACKUP_NAME);
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), before);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&backup).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        w.run(ProfilesCommand::Add {
+            name: "work".into(),
+        })
+        .unwrap();
+        forget(&w.store, &w.keys, &name("home")).unwrap();
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), before);
+    }
+
+    #[test]
+    fn no_backup_is_made_without_a_config_or_after_profiles() {
+        let w = world("no-backup");
+        w.run(ProfilesCommand::Add {
+            name: "work".into(),
+        })
+        .unwrap();
+        assert!(!w.tmp.0.join(BACKUP_NAME).exists());
+        w.run(ProfilesCommand::Add {
+            name: "home".into(),
+        })
+        .unwrap();
+        assert!(!w.tmp.0.join(BACKUP_NAME).exists());
+    }
+
+    /// Review item 3: a remove that fails after its first step (vault entries gone, the
+    /// keychain out of reach) leaves the profile configured, and run again it finishes.
+    #[test]
+    fn a_remove_cut_short_after_its_first_step_finishes_when_run_again() {
+        let w = world("remove-resume");
+        pre_profiles(&w);
+        w.run(ProfilesCommand::Adopt {
+            name: "home".into(),
+        })
+        .unwrap();
+        // An entry under the adopted name too, so the vault step has work to do.
+        w.keys
+            .set(&Slot::Vault("home/api-key".into()), &key('v'))
+            .unwrap();
+
+        w.keychain.cut_off();
+        let remove = || {
+            w.run(ProfilesCommand::Remove {
+                name: "home".into(),
+                force: true,
+            })
+        };
+        assert!(remove().is_err());
+        assert!(w
+            .keys
+            .get(&Slot::Vault("home/api-key".into()))
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            w.names(),
+            ["home"],
+            "still configured, so it can be run again"
+        );
+        w.keychain.reconnect();
+        assert!(w.keychain.get(KEYCHAIN_ACCOUNT).unwrap().is_some());
+
+        remove().unwrap();
+        assert!(w.names().is_empty());
+        assert!(w.keychain.get(KEYCHAIN_ACCOUNT).unwrap().is_none());
+        assert!(w.cfg().username.is_none());
+        // And once more: nothing is left, which is a usage error naming no profile.
+        assert_eq!(remove().unwrap_err().exit_code(), 2);
+    }
+
+    /// Review item 3: a rename whose vault step fails leaves everything under the old
+    /// name, and run again it finishes; a taken target name moves nothing.
+    #[test]
+    fn a_rename_that_fails_resumes_and_a_taken_name_moves_nothing() {
+        let w = world("rename-resume");
+        add_signed_in(&w, "work", 'w');
+        add_signed_in(&w, "home", 'h');
+        let rename = |to: &str| {
+            w.run(ProfilesCommand::Rename {
+                from: "work".into(),
+                to: to.into(),
+            })
+        };
+
+        assert!(rename("home").is_err());
+        assert_eq!(
+            w.keys
+                .get(&Slot::Vault("home/api-key".into()))
+                .unwrap()
+                .unwrap()
+                .expose(),
+            key('h').expose()
+        );
+
+        w.vault_keys.cut_off();
+        assert!(rename("job").is_err());
+        assert_eq!(w.names(), ["home", "work"]);
+        w.vault_keys.reconnect();
+        assert!(w
+            .keys
+            .get(&Slot::Vault("work/api-key".into()))
+            .unwrap()
+            .is_some());
+
+        rename("job").unwrap();
+        assert_eq!(w.names(), ["home", "job"]);
+        assert_eq!(
+            w.keys
+                .get(&Slot::Vault("job/api-key".into()))
+                .unwrap()
+                .unwrap()
+                .expose(),
+            key('w').expose()
+        );
+        assert!(w
+            .keys
+            .get(&Slot::Vault("work/api-key".into()))
+            .unwrap()
+            .is_none());
     }
 
     #[test]

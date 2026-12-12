@@ -24,8 +24,12 @@ signal.
   encrypted vault (`~/.config/lofty/vault/`, entry `<profile>/api-key`, one keychain item for
   every profile); `rename` moves it and `remove` deletes it.
 - `config set username` sets the `--profile`'s own username.
-- `auth logout --forget` removes the profile's key and username (and the connector token, as
-  before); it no longer clears the whole config, so other profiles and `base_url` stay.
+- `auth logout --forget` removes the profile's key and username; it no longer clears the whole
+  config, so other profiles and `base_url` stay. The `lofty mcp --http` token is removed only
+  when no other key is left: another profile's, or the pre-profiles key while no profile has
+  adopted it. A pre-profiles key is never removed by another profile's logout.
+- The first time this version writes the config, it copies it to
+  `~/.config/lofty/config.json.pre-profiles` (owner-only, once).
 - **Breaking: `lofty mcp` serves one account, named when it starts:** `lofty --profile <NAME>
   mcp`, or `lofty mcp --key-from-env LOFTY_API_KEY` for a key passed in the environment. With
   neither, or both, it does not start (exit 2), listing the profiles and both forms.
@@ -36,6 +40,19 @@ signal.
   `lofty --profile <NAME> mcp`.
 - `$LOFTY_KEYCHAIN_SERVICE` names another keychain service, for tests.
 - cli-common v0.49.0, up from v0.29.0. serde_json 1.0.157 (RUSTSEC-2026-0649, -0650, -0659) and pin-project-lite 0.2.19 (0.2.17 was yanked), for cargo-deny.
+
+### Rolling back to 0.2.x
+
+0.3.0 moves no key, so 0.2.x still finds the pre-profiles one:
+
+1. Reinstall 0.2.3 (`cargo install --git https://github.com/money-toolbelt/lofty-cli --tag v0.2.3 --locked`, or its release tarball).
+2. Put the old config back: `cp ~/.config/lofty/config.json.pre-profiles ~/.config/lofty/config.json`.
+   0.2.x ignores the `profiles` field, so this step only matters if a 0.3 `auth logout --forget`
+   or `profiles remove` cleared the top-level `username`.
+3. 0.2.x reads only the keychain item `api-key` in `piekstra.lofty`, the one `profiles adopt` named.
+   Keys of profiles added under 0.3 stay in `~/.config/lofty/vault/`, where 0.2.x does not look; if
+   that item was removed under 0.3, run `lofty auth login` again.
+4. Callers that pass `--profile` must drop it: 0.2.x has no such flag.
 
 ## 0.2.3 — 2026-11-04
 
