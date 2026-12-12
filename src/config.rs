@@ -29,8 +29,10 @@ pub struct Config {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
 
-    /// The profiles, one Lofty account each; every account command names one.
-    #[serde(default, skip_serializing_if = "Profiles::is_empty")]
+    /// The profiles, one Lofty account each; every account command names one. Written even
+    /// when empty: a file without it was written by a `lofty` from before profiles, which is
+    /// how the one-time backup (`profile.rs`) and `profiles add` tell the two apart.
+    #[serde(default)]
     pub profiles: Profiles,
 }
 

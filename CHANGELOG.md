@@ -29,7 +29,13 @@ signal.
   when no other key is left: another profile's, or the pre-profiles key while no profile has
   adopted it. A pre-profiles key is never removed by another profile's logout.
 - The first time this version writes the config, it copies it to
-  `~/.config/lofty/config.json.pre-profiles` (owner-only, once).
+  `~/.config/lofty/config.json.pre-profiles` (owner-only, once, and only a config an earlier
+  version wrote). `auth logout --forget` and `profiles remove` of the adopted profile take the
+  username out of the copy, and delete it when it holds nothing else.
+- `profiles add` says so when the config shows a sign-in from before profiles that no profile has
+  adopted.
+- `config show` always lists `profiles`, empty or not.
+- The commands `quote` suggests carry `--profile <NAME>`.
 - **Breaking: `lofty mcp` serves one account, named when it starts:** `lofty --profile <NAME>
   mcp`, or `lofty mcp --key-from-env LOFTY_API_KEY` for a key passed in the environment. With
   neither, or both, it does not start (exit 2), listing the profiles and both forms.
@@ -39,7 +45,15 @@ signal.
   Code's registration (and the `lofty-cli` plugin's `.mcp.json`) becomes
   `lofty --profile <NAME> mcp`.
 - `$LOFTY_KEYCHAIN_SERVICE` names another keychain service, for tests.
-- cli-common v0.49.0, up from v0.29.0. serde_json 1.0.157 (RUSTSEC-2026-0649, -0650, -0659) and pin-project-lite 0.2.19 (0.2.17 was yanked), for cargo-deny.
+- Config writes are locked: two `lofty` commands changing the config at once both land, and a
+  write that happens while another command waits on the keychain or Lofty is kept. A writer that
+  cannot get the lock within 10 s exits 5 with the config unchanged; run it again to finish. An older `lofty` still running
+  takes no lock: restart servers after upgrading.
+- `auth login`, `auth set-credential` and `auth logout --forget` exit 1 when the profile was
+  renamed or removed while they ran, rather than act on one that is gone.
+- `config unset username` for the profile that adopted the earlier sign-in clears the top-level
+  `username` too, which it would otherwise still read.
+- cli-common v0.50.0, up from v0.29.0. serde_json 1.0.157 (RUSTSEC-2026-0649, -0650, -0659) and pin-project-lite 0.2.19 (0.2.17 was yanked), for cargo-deny.
 
 ### Rolling back to 0.2.x
 
@@ -47,8 +61,9 @@ signal.
 
 1. Reinstall 0.2.3 (`cargo install --git https://github.com/money-toolbelt/lofty-cli --tag v0.2.3 --locked`, or its release tarball).
 2. Put the old config back: `cp ~/.config/lofty/config.json.pre-profiles ~/.config/lofty/config.json`.
-   0.2.x ignores the `profiles` field, so this step only matters if a 0.3 `auth logout --forget`
-   or `profiles remove` cleared the top-level `username`.
+   0.2.x ignores the `profiles` field, so this step only matters if you changed `base_url` or
+   `username` under 0.3. A username that a 0.3 `auth logout --forget` or `profiles remove`
+   cleared is gone from the copy too: set it again with `lofty config set username`.
 3. 0.2.x reads only the keychain item `api-key` in `piekstra.lofty`, the one `profiles adopt` named.
    Keys of profiles added under 0.3 stay in `~/.config/lofty/vault/`, where 0.2.x does not look; if
    that item was removed under 0.3, run `lofty auth login` again.

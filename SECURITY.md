@@ -11,6 +11,12 @@ in a public issue.
 | Lofty API key | One per profile, in the CLI's vault (`~/.config/lofty/vault/`, owner-only files, XChaCha20-Poly1305, its key in the OS keychain as service `piekstra.lofty`, item `vault-key`) as entry `<profile>/api-key`; the profile that adopted the pre-0.3 key reads it where it always was, item `api-key` in `piekstra.lofty`. For MCP tools started with `--key-from-env <VAR>` instead of `--profile`, that variable: the Claude Desktop extension keeps its key in Claude Desktop's settings and passes it as `$LOFTY_API_KEY` with `--key-from-env LOFTY_API_KEY`. No variable is read unless that flag names it | Sent only to `base_url`, `https://api.lofty.ai` unless you changed it in your own config file. `base_url` and `lofty api` URLs must be `https`: plain `http` is refused except to this machine, and so is a redirect that leaves `https` |
 | `--http` bearer token | OS keychain, service `piekstra.lofty`, item `mcp-http-token`, or `LOFTY_MCP_TOKEN`; **a copy in your Cloudflare Worker**, as its `HOME_LOFTY_TOKEN` secret | Only if you use `lofty mcp --http`. It admits a caller to the read-only tools. It signs in to nothing at Lofty |
 
+`~/.config/lofty/config.json` holds no secret, but it holds your profile names and, if you set
+one, each profile's `username` (your account's email). `config.json.pre-profiles` beside it is a
+copy of the config as a `lofty` before 0.3 left it: its `base_url` and `username`, never a key.
+Both are owner-only. `auth logout --forget` and `profiles remove` of the profile that adopted the
+earlier sign-in take its username out of both, and delete the copy when it holds nothing else.
+
 Secrets never go on argv, in a log or in a file in this repository. Config is non-secret, and
 comes from `~/.config/lofty`; nothing in a working directory is read.
 
@@ -60,7 +66,7 @@ their way to Claude. Who holds what, and what a leaked token can do, is in the c
 adopted yet, which a logout never removes); the profile's name and every other profile stay
 (`lofty profiles remove <NAME>` removes a profile and its key). A server already running
 keeps the token it started with and goes on answering, without a key, until it is stopped; plain
-`auth logout` clears nothing. To revoke the connector's access and keep serving, run `lofty mcp
+`lofty --profile <NAME> auth logout` clears nothing. To revoke the connector's access and keep serving, run `lofty mcp
 --new-token --overwrite` and restart the server (`launchctl kickstart -k gui/$(id
 -u)/com.piekstra.lofty-mcp-http`); the old token works until the restart. To stop serving, run
 `launchctl bootout gui/$(id -u)/com.piekstra.lofty-mcp-http` and stop the tunnel.

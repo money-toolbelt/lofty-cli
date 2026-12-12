@@ -90,6 +90,82 @@ fn an_account_command_without_profile_exits_2_listing_the_profiles() {
     }
 }
 
+/// The forms lofty-pm runs or prints. With `--profile`, `auth status --json` answers with
+/// `authenticated` and exit 0 whether or not a key is stored, and the property reads get
+/// past the flags to the missing key (exit 3). Without it each is exit 2.
+#[test]
+fn the_forms_lofty_pm_uses_take_profile_first_and_json_last() {
+    let home = Home::with_profiles("lofty-pm");
+    let status = ["auth", "status", "--json"];
+    let out = home
+        .lofty()
+        .args(["--profile", "work"])
+        .args(status)
+        .assert()
+        .success();
+    let v = json_of(&out);
+    assert_eq!(v["schema"], "auth-status/v1");
+    assert_eq!(v["authenticated"], false);
+    home.lofty().args(status).assert().code(2);
+
+    for read in [
+        &["properties", "list", "--json"][..],
+        &["properties", "get", "01SAMPLEPROP00000000000001", "--json"],
+    ] {
+        let out = home
+            .lofty()
+            .args(["--profile", "work"])
+            .args(read)
+            .assert()
+            .code(3);
+        assert_eq!(json_of(&out)["error"]["code"], "auth", "{read:?}");
+        home.lofty().args(read).assert().code(2);
+    }
+}
+
+/// Adding a profile beside an earlier sign-in nobody has named says how to name it.
+#[test]
+fn profiles_add_points_at_an_unadopted_earlier_sign_in() {
+    let home = Home::new("unadopted");
+    let dir = home.0.join("lofty");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("config.json"),
+        r#"{"username": "owner@example.com"}"#,
+    )
+    .unwrap();
+    home.lofty()
+        .args(["profiles", "add", "work"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("profiles adopt <NAME>"));
+    Home::new("nothing-earlier")
+        .lofty()
+        .args(["profiles", "add", "work"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("adopt").not());
+}
+
+/// Commands writing the config at the same time all land.
+#[test]
+fn concurrent_config_writes_all_land() {
+    let home = Home::new("concurrent");
+    let names: Vec<String> = (0..8).map(|n| format!("p{n}")).collect();
+    std::thread::scope(|s| {
+        for name in &names {
+            let mut add = home.lofty();
+            s.spawn(move || add.args(["profiles", "add", name]).assert().success());
+        }
+    });
+    let out = home
+        .lofty()
+        .args(["--json", "profiles", "list"])
+        .assert()
+        .success();
+    assert_eq!(json_of(&out)["profiles"].as_array().unwrap().len(), 8);
+}
+
 #[test]
 fn an_unknown_profile_exits_2() {
     let home = Home::with_profiles("unknown");

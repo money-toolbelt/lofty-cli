@@ -33,7 +33,7 @@ use commands::{
 };
 use config::Config;
 use mcp::{LiveSource, LoftyTools};
-use profile::{Keys, ProfileSettings};
+use profile::Keys;
 
 pub(crate) const BIN: &str = "lofty";
 const REPO: &str = "money-toolbelt/lofty-cli";
@@ -213,7 +213,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
                 keys: &keys,
                 quiet: cli.common.quiet,
             };
-            pk_cli_config::profile::command::run(cmd, &host, &cli.common)
+            profile::run(cmd, &host, &cli.common)
         }
         Command::Config(cmd) => config_cmd(cli, cmd, &store, profile.as_ref()),
         Command::Properties(cmd) => properties::run(&ctx, cmd),
@@ -311,7 +311,7 @@ fn auth(
                     eprintln!("key verified against /account/balance");
                 }
             }
-            profile::lock(store)?.hold(|| keys.set(&slot, &secret))?;
+            profile::store_key(store, &keys, profile, &slot, &secret)?;
             if !cli.common.quiet {
                 eprintln!("API key stored for profile `{profile}`");
             }
@@ -357,7 +357,7 @@ fn auth(
                 return Err(already());
             }
             let secret = args.source.read(None)?;
-            profile::lock(store)?.hold(|| keys.set(&slot, &secret))?;
+            profile::store_key(store, &keys, profile, &slot, &secret)?;
             if !cli.common.quiet {
                 eprintln!("API key stored for profile `{profile}`");
             }
@@ -380,11 +380,17 @@ fn config_cmd(
     profile: Option<&ProfileName>,
 ) -> Result<(), CliError> {
     // `username` is the profile's own; dispatch has required --profile for it.
-    let set_username = |cfg: &mut Config, value: Option<String>| -> Result<(), CliError> {
-        let profile = profile.expect("username needs a profile");
-        let mut settings: ProfileSettings = cfg.profiles.settings(profile)?;
-        settings.username = value;
-        cfg.profiles.set_settings(profile, &settings)
+    let set = |key: &str, value: Option<String>| {
+        profile::update(store, |cfg| match key {
+            "base_url" => {
+                cfg.base_url = value;
+                Ok(())
+            }
+            "username" => {
+                profile::set_username(cfg, profile.expect("username needs a profile"), value)
+            }
+            other => Err(unknown_key(other)),
+        })
     };
     match cmd {
         ConfigCmd::Path => {
@@ -405,23 +411,9 @@ fn config_cmd(
             if key == "base_url" {
                 require_secure_url(value)?;
             }
-            let mut cfg: Config = store.load()?;
-            match key.as_str() {
-                "base_url" => cfg.base_url = Some(value.clone()),
-                "username" => set_username(&mut cfg, Some(value.clone()))?,
-                other => return Err(unknown_key(other)),
-            }
-            profile::save(store, &cfg)
+            set(key, Some(value.clone()))
         }
-        ConfigCmd::Unset { key } => {
-            let mut cfg: Config = store.load()?;
-            match key.as_str() {
-                "base_url" => cfg.base_url = None,
-                "username" => set_username(&mut cfg, None)?,
-                other => return Err(unknown_key(other)),
-            }
-            profile::save(store, &cfg)
-        }
+        ConfigCmd::Unset { key } => set(key, None),
     }
 }
 

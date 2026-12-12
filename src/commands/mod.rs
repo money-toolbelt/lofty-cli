@@ -30,6 +30,11 @@ pub struct Ctx<'a> {
 }
 
 impl Ctx<'_> {
+    /// The profile's name, for a command this CLI prints; `<NAME>` where there is none.
+    pub fn profile_name(&self) -> &str {
+        self.profile.map_or("<NAME>", ProfileName::as_str)
+    }
+
     /// The client for the profile's account. A command reaching this without a profile
     /// is a bug in dispatch, reported as a usage error rather than a panic.
     pub fn client(&self) -> Result<LoftyClient, CliError> {

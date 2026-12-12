@@ -74,7 +74,9 @@ $ lofty profiles adopt home                   # name the key stored before profi
 (service `piekstra.lofty`). `lofty profiles adopt <NAME>` names it as a profile once. The item
 is not moved or renamed, so the keychain's Always Allow grant carries over; adopt itself looks
 for the item without raising a keychain dialog. Profiles added after it keep their keys in the
-vault.
+vault. The config as 0.2 left it is copied once to `config.json.pre-profiles`, to go back with;
+it can hold your username, which `auth logout --forget` and `profiles remove` of the adopted
+profile take out of it.
 
 ## Commands
 
@@ -402,8 +404,8 @@ own Lofty account. There is no hosted service: the tools run on your computer, i
 No tool can place or cancel an order, swap or change anything, whatever the key allows: there is
 no such tool, the tools have no verb but `GET`, and `--allow-writes` adds nothing. Create a
 read-only key for this all the same. The marketplace listing, LP rewards and AMM pools are not
-served, to stay within the size limit on tool definitions; `lofty properties list`, `rewards` and
-`amm` have them.
+served, to stay within the size limit on tool definitions; `lofty --profile <NAME> properties list`,
+`rewards` and `amm` have them.
 
 Results are concise by default (`response_format: "detailed"` adds a position's spend and sale
 value, a trade's fee and id, and a property's book, description and building facts), 25 records a
@@ -453,7 +455,7 @@ API key, keeps it in Claude Desktop's settings and starts the bundled `lofty` as
 `lofty mcp --key-from-env LOFTY_API_KEY` with the key in `$LOFTY_API_KEY`, so it touches no
 keychain and needs no profile: the key you typed into the extension names the account. A key
 that is wrong or revoked is changed in the extension's settings, and the tools say so;
-`lofty auth login` does not replace it.
+`lofty --profile <NAME> auth login` does not replace it.
 
 Any other MCP client that launches a local server can run `lofty --profile <NAME> mcp`.
 
@@ -489,7 +491,8 @@ release's `.mcpb` too.
 - **`--json`** on any command prints one machine-readable DTO to stdout, tagged
   with a `schema` field (e.g. `"schema":"rewards-programs/v1"`); diagnostics go
   to stderr, never mixed in.
-- **Exit codes:** `0` ok · `2` usage · `3` auth · `4` not found · `5` upstream ·
+- **Exit codes:** `0` ok · `2` usage · `3` auth · `4` not found · `5` upstream, or another
+  `lofty` held the config lock for 10 s or the key lock for 75 s (the config was not changed; run it again) ·
   `6` confirmation required (non-interactive without `--force`).
 - **Rate limits** (per key): 300 reads/min, 30 writes/min; writes also capped at
   60/min per account across keys.

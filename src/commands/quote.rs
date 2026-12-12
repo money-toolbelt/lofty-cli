@@ -224,7 +224,7 @@ pub fn run(ctx: &Ctx, cmd: &Cmd) -> Result<(), CliError> {
             } else {
                 st.break_even
             });
-            let plan = plan_provision(&st, *bid, *ask, *qty, floor)?;
+            let plan = plan_provision(&st, *bid, *ask, *qty, floor, ctx.profile_name())?;
             apply_or_show(
                 ctx,
                 &client,
@@ -398,7 +398,7 @@ fn apply_or_show(
         match result {
             Ok(v) => done.push(json!({"step": step, "ok": true, "result": v})),
             Err(e) => {
-                for line in partial_failure_lines(what, &done, step) {
+                for line in partial_failure_lines(what, &done, step, ctx.profile_name()) {
                     eprintln!("{line}");
                 }
                 return Err(CliError::Other(partial_failure_message(
@@ -406,6 +406,7 @@ fn apply_or_show(
                     &done,
                     step,
                     &e.to_string(),
+                    ctx.profile_name(),
                 )));
             }
         }
@@ -459,6 +460,7 @@ fn plan_provision(
     ask: f64,
     qty: Option<u32>,
     min_ask: Option<f64>,
+    profile: &str,
 ) -> Result<Value, CliError> {
     let m = market_from(&st.program, &st.mine, &st.book)?;
     let qty = qty.map_or(m.min_contracts, f64::from);
@@ -473,8 +475,9 @@ fn plan_provision(
         .collect();
     if !existing.is_empty() {
         return Err(CliError::Usage(format!(
-            "already quoting {} on this property — use `quote recenter` to move it, or `quote pull` to stand down first",
-            existing.join(" and ")
+            "already quoting {} on this property — use `{BIN} --profile {profile} quote recenter` to move it, or `{BIN} --profile {profile} quote pull` to stand down first",
+            existing.join(" and "),
+            BIN = crate::BIN,
         )));
     }
     let rails = Rails {
@@ -683,14 +686,20 @@ fn describe_step(step: &Value) -> String {
 /// so the message alone is enough to see whether a side is now unquoted — it has
 /// to stand on its own, because it is all the `--json` error DTO carries.
 /// Pure (unit-tested).
-fn partial_failure_message(what: &str, applied: &[Value], failed: &Value, err: &str) -> String {
+fn partial_failure_message(
+    what: &str,
+    applied: &[Value],
+    failed: &Value,
+    err: &str,
+    profile: &str,
+) -> String {
     let done: Vec<String> = applied
         .iter()
         .filter_map(|a| a.get("step"))
         .map(describe_step)
         .collect();
     format!(
-        "{what} failed partway on `{}`: {err}. Already applied: {}. A side may now be unquoted and earning $0 — check `lofty rewards eligibility` and re-post it",
+        "{what} failed partway on `{}`: {err}. Already applied: {}. A side may now be unquoted and earning $0 — check `lofty --profile {profile} rewards eligibility` and re-post it",
         describe_step(failed),
         if done.is_empty() {
             "nothing".to_string()
@@ -701,7 +710,12 @@ fn partial_failure_message(what: &str, applied: &[Value], failed: &Value, err: &
 }
 
 /// Human-readable diagnostic for the same failure (stderr, both output modes).
-fn partial_failure_lines(what: &str, applied: &[Value], failed: &Value) -> Vec<String> {
+fn partial_failure_lines(
+    what: &str,
+    applied: &[Value],
+    failed: &Value,
+    profile: &str,
+) -> Vec<String> {
     let mut out = vec![format!(
         "\u{26a0} {what} FAILED partway — a side may now be unquoted and earning $0"
     )];
@@ -709,7 +723,9 @@ fn partial_failure_lines(what: &str, applied: &[Value], failed: &Value) -> Vec<S
         out.push(format!("    applied: {}", describe_step(a)));
     }
     out.push(format!("    FAILED:  {}", describe_step(failed)));
-    out.push("    verify with `lofty rewards eligibility`, then re-post the missing side".into());
+    out.push(format!(
+        "    verify with `lofty --profile {profile} rewards eligibility`, then re-post the missing side"
+    ));
     out
 }
 
@@ -1309,14 +1325,14 @@ mod tests {
     #[test]
     fn provision_plans_both_sides_at_once() {
         let st = state(&[], 1000.0, 10.0);
-        let plan = plan_provision(&st, 51.0, 53.0, Some(4), None).unwrap();
+        let plan = plan_provision(&st, 51.0, 53.0, Some(4), None, "work").unwrap();
         assert_eq!(ops(&plan), ["create buy", "create sell"]);
     }
 
     #[test]
     fn provision_size_defaults_to_min_contracts() {
         let st = state(&[], 1000.0, 10.0);
-        let plan = plan_provision(&st, 51.0, 53.0, None, None).unwrap();
+        let plan = plan_provision(&st, 51.0, 53.0, None, None, "work").unwrap();
         assert_eq!(plan["steps"][0]["quantity"], 4.0);
     }
 
@@ -1325,7 +1341,7 @@ mod tests {
         // Only 2 tokens against a 4-token ask: the ask can't be covered. The bid
         // alone would rest, consume cover, and earn NOTHING — so plan neither.
         let st = state(&[], 1000.0, 2.0);
-        let e = plan_provision(&st, 51.0, 53.0, Some(4), None).unwrap_err();
+        let e = plan_provision(&st, 51.0, 53.0, Some(4), None, "work").unwrap_err();
         assert!(format!("{e:?}").contains("held"), "{e:?}");
     }
 
@@ -1333,21 +1349,25 @@ mod tests {
     fn provision_refuses_when_already_quoting() {
         let mine = [order("B1", "buy", 51.0, 4.0)];
         let st = state(&mine, 1000.0, 10.0);
-        let e = plan_provision(&st, 51.0, 53.0, Some(4), None).unwrap_err();
-        assert!(format!("{e:?}").contains("recenter"), "{e:?}");
+        let e = plan_provision(&st, 51.0, 53.0, Some(4), None, "work").unwrap_err();
+        assert!(
+            e.to_string()
+                .contains("`lofty --profile work quote recenter`"),
+            "{e}"
+        );
     }
 
     #[test]
     fn provision_enforces_the_same_rails_as_recenter() {
         let st = state(&[], 1000.0, 10.0);
         // crossing
-        assert!(plan_provision(&st, 54.0, 55.0, Some(4), None).is_err());
+        assert!(plan_provision(&st, 54.0, 55.0, Some(4), None, "work").is_err());
         // out of band
-        assert!(plan_provision(&st, 45.0, 53.0, Some(4), None).is_err());
+        assert!(plan_provision(&st, 45.0, 53.0, Some(4), None, "work").is_err());
         // below minContracts
-        assert!(plan_provision(&st, 51.0, 53.0, Some(1), None).is_err());
+        assert!(plan_provision(&st, 51.0, 53.0, Some(1), None, "work").is_err());
         // below the ask floor
-        assert!(plan_provision(&st, 51.0, 52.5, Some(4), Some(53.0)).is_err());
+        assert!(plan_provision(&st, 51.0, 52.5, Some(4), Some(53.0), "work").is_err());
     }
 
     // ── pull ─────────────────────────────────────────────────────────────────
@@ -1425,7 +1445,8 @@ mod tests {
         assert!(plan.get("mid").is_none(), "pull should not invent a mid");
         assert!(plan.get("band").is_none(), "pull should not invent a band");
         // Plans that DO place an order still carry both.
-        let placed = plan_provision(&state(&[], 1000.0, 10.0), 51.0, 53.0, Some(4), None).unwrap();
+        let placed =
+            plan_provision(&state(&[], 1000.0, 10.0), 51.0, 53.0, Some(4), None, "work").unwrap();
         assert!(placed["mid"].as_f64().is_some());
         assert!(placed["band"][0].as_f64().is_some());
     }
@@ -1445,12 +1466,15 @@ mod tests {
                                        "price": 62.25, "quantity": 3.0}})];
         let failed = json!({"op": "create", "direction": "buy",
                             "price": 61.50, "quantity": 3.0});
-        let msg = partial_failure_message("recenter", &applied, &failed, "upstream 500");
+        let msg = partial_failure_message("recenter", &applied, &failed, "upstream 500", "work");
         assert!(msg.contains("create buy $61.50 x3"), "{msg}");
         assert!(msg.contains("cancel buy $62.25 x3"), "{msg}");
         assert!(msg.contains("upstream 500"), "{msg}");
         assert!(msg.contains("earning $0"), "{msg}");
-        assert!(msg.contains("rewards eligibility"), "{msg}");
+        assert!(
+            msg.contains("`lofty --profile work rewards eligibility`"),
+            "{msg}"
+        );
     }
 
     #[test]
@@ -1461,9 +1485,9 @@ mod tests {
         let failed = json!({"op": "cancel", "direction": "sell",
                             "price": 13.60, "quantity": 1.0});
         for what in ["recenter", "provision", "pull"] {
-            let msg = partial_failure_message(what, &[], &failed, "boom");
+            let msg = partial_failure_message(what, &[], &failed, "boom", "work");
             assert!(msg.starts_with(what), "{msg}");
-            let lines = partial_failure_lines(what, &[], &failed);
+            let lines = partial_failure_lines(what, &[], &failed, "work");
             assert!(lines[0].contains(what), "{}", lines[0]);
         }
     }
@@ -1472,7 +1496,7 @@ mod tests {
     fn partial_failure_before_anything_applied_says_nothing_landed() {
         let failed = json!({"op": "cancel", "direction": "buy",
                             "price": 62.25, "quantity": 3.0});
-        let msg = partial_failure_message("recenter", &[], &failed, "boom");
+        let msg = partial_failure_message("recenter", &[], &failed, "boom", "work");
         assert!(msg.contains("Already applied: nothing"), "{msg}");
     }
 
@@ -1482,7 +1506,7 @@ mod tests {
                                        "price": 62.25, "quantity": 3.0}})];
         let failed = json!({"op": "create", "direction": "buy",
                             "price": 61.50, "quantity": 3.0});
-        let lines = partial_failure_lines("recenter", &applied, &failed);
+        let lines = partial_failure_lines("recenter", &applied, &failed, "work");
         assert!(lines[0].contains("FAILED partway"));
         assert!(lines
             .iter()
