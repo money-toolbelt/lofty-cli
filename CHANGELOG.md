@@ -73,32 +73,48 @@ signal.
 ### Rolling back to 0.2.x
 
 0.3.0 moves no key, so 0.2.x still finds the pre-profiles one. The profiles are listed only in
-`config.json`, and 0.2.x drops its `profiles` section the next time it writes the file, so save it
-first.
+`config.json`, and 0.2.x drops its `profiles` section the next time it writes the file, so the
+commands below save it first. Each block stops before it would overwrite anything when it is run a
+second time.
 
-1. Save the config: `cp ~/.config/lofty/config.json ~/.config/lofty/config.json.profiles`.
-2. Reinstall 0.2.3 (`cargo install --git https://github.com/money-toolbelt/lofty-cli --tag v0.2.3 --locked`, or its release tarball).
-3. Put the old config back: `cp ~/.config/lofty/config.json.pre-profiles ~/.config/lofty/config.json`.
-   Skip this if there is no such file: 0.2.x reads the new config and ignores `profiles`. A username
-   that a 0.3 `auth logout --forget` or `profiles remove` cleared is gone from the copy too: set it
-   again with 0.2.x's `lofty config set username`.
-4. 0.2.x reads only the keychain item `api-key` in `piekstra.lofty`, the one `profiles adopt` named.
+1. Reinstall 0.2.3 (`cargo install --git https://github.com/money-toolbelt/lofty-cli --tag v0.2.3 --locked`, or its release tarball).
+2. Save the 0.3 config, then put the old one back if there is one. Without a
+   `config.json.pre-profiles`, 0.2.x reads the 0.3 config and ignores its `profiles`:
+
+   ```sh
+   test ! -e ~/.config/lofty/config.json.profiles &&
+     cp ~/.config/lofty/config.json ~/.config/lofty/config.json.profiles &&
+     { test ! -e ~/.config/lofty/config.json.pre-profiles ||
+       cp ~/.config/lofty/config.json.pre-profiles ~/.config/lofty/config.json; }
+   ```
+
+   The old config has none of what 0.3's `config set`, `config unset` and `profiles` commands
+   changed. A username that 0.3's `auth logout --forget` or `profiles remove` cleared is gone from it
+   too. Set `base_url` and `username` again with 0.2.x's `lofty config set`.
+3. 0.2.x reads only the keychain item `api-key` in `piekstra.lofty`, the one `profiles adopt` named.
    Keys of profiles added under 0.3 stay in `~/.config/lofty/vault/`, where 0.2.x does not look; if
    that item was removed under 0.3, sign in again with 0.2.x's `lofty auth login`.
-5. Callers that pass `--profile` must drop it: 0.2.x has no such flag.
+4. Callers that pass `--profile` must drop it: 0.2.x has no such flag.
 
 To come back to 0.3 with the profiles as they were:
 
-1. Install 0.3, and run no other `lofty` command until step 3 is done.
-2. If you did step 3 above, keep what 0.2.x left, for another rollback:
-   `cp ~/.config/lofty/config.json ~/.config/lofty/config.json.pre-profiles`.
-3. Restore the saved config:
-   `cp ~/.config/lofty/config.json.profiles ~/.config/lofty/config.json`. Profiles in the vault
-   work again at once, and the adopted one reads the keychain item as 0.2.x left it: a key replaced
-   there under 0.2.x is the one it now uses, and after a 0.2.x `auth logout --forget` it needs
-   `lofty --profile <NAME> auth login`. Set a `base_url` or `username` changed under 0.2.x again.
-4. Callers pass `--profile` again. Delete `config.json.profiles`: it holds your profile names and
-   usernames, and no `lofty` command removes it.
+1. Install 0.3, and run no other `lofty` command until step 2 is done.
+2. Keep what 0.2.x left, for another rollback, then restore the saved config:
+
+   ```sh
+   test -e ~/.config/lofty/config.json.profiles &&
+     { test ! -e ~/.config/lofty/config.json ||
+       grep -q '"profiles"' ~/.config/lofty/config.json ||
+       cp ~/.config/lofty/config.json ~/.config/lofty/config.json.pre-profiles; } &&
+     mv ~/.config/lofty/config.json.profiles ~/.config/lofty/config.json
+   ```
+
+   Every profile works again at once. The restored config has none of what 0.2.x's `config set`,
+   `config unset` and `auth logout --forget` changed in it: set `base_url` and `username` again.
+3. The adopted profile reads the keychain item as 0.2.x left it. A key replaced there by 0.2.x's
+   `auth login` or `auth set-credential` is the one it now uses, and after 0.2.x's
+   `auth logout --forget` it needs `lofty --profile <NAME> auth login`.
+4. Callers pass `--profile` again.
 
 ## 0.2.3 — 2026-11-04
 

@@ -1019,49 +1019,112 @@ mod tests {
         }
     }
 
-    /// CHANGELOG, "Rolling back to 0.2.x", there and back, step by step: the profiles, their
-    /// keys and the adopted one come back as they were, and the pre-profiles copy holds what
-    /// 0.2 left last, for another rollback.
+    /// The two command blocks of CHANGELOG's "Rolling back to 0.2.x": there, and back.
+    #[cfg(unix)]
+    fn rollback_blocks() -> [String; 2] {
+        let changelog = include_str!("../CHANGELOG.md");
+        let section = changelog
+            .split("### Rolling back to 0.2.x")
+            .nth(1)
+            .and_then(|rest| rest.split("\n## ").next())
+            .unwrap();
+        let blocks: Vec<String> = section
+            .split("```sh\n")
+            .skip(1)
+            .map(|rest| rest.split("```").next().unwrap().to_string())
+            .collect();
+        blocks.try_into().expect("one block there, one back")
+    }
+
+    /// The documented rollback, there and back, with the documented commands, each run twice:
+    /// the profiles, their keys and the adopted one come back as they were, the pre-profiles
+    /// copy holds what 0.2 left last, and a second run changes nothing.
+    #[cfg(unix)]
     #[test]
     fn the_documented_rollback_gives_the_profiles_back() {
-        let w = world("rollback");
-        let at = |file: &str| w.tmp.0.join(file);
-        let (config, saved, backup) = (
-            at("config.json"),
-            at("config.json.profiles"),
-            at(BACKUP_NAME),
-        );
-        pre_profiles(&w);
-        w.run(ProfilesCommand::Adopt {
-            name: "home".into(),
-        })
-        .unwrap();
-        add_signed_in(&w, "work", 'w');
-        let upgraded = std::fs::read_to_string(&config).unwrap();
-
-        // Back: save the config, then put the old one in its place. 0.2 writes it whole.
-        std::fs::copy(&config, &saved).unwrap();
-        std::fs::copy(&backup, &config).unwrap();
-        let by_0_2 = r#"{"base_url": "https://api.example.com", "username": "owner@example.com"}"#;
-        std::fs::write(&config, by_0_2).unwrap();
-
-        // Forward: keep what 0.2 left, then the saved config, before any other command.
-        std::fs::copy(&config, &backup).unwrap();
-        std::fs::copy(&saved, &config).unwrap();
-        assert_eq!(std::fs::read_to_string(&config).unwrap(), upgraded);
-        assert_eq!(w.names(), ["home", "work"]);
-        let cfg = w.cfg();
-        assert_eq!(cfg.profiles.legacy_owner(), Some(&name("home")));
-        for (profile, c) in [("home", 'a'), ("work", 'w')] {
-            let stored = w.keys.get(&slot(&cfg, &name(profile))).unwrap().unwrap();
-            assert_eq!(stored.expose(), key(c).expose());
+        const BY_0_2: &str =
+            r#"{"base_url": "https://api.example.com", "username": "owner@example.com"}"#;
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        enum Then {
+            Writes,
+            Forgets,
+            OnlyReads,
         }
-        w.run(ProfilesCommand::Add {
-            name: "third".into(),
-        })
-        .unwrap();
-        assert_eq!(w.names(), ["home", "third", "work"]);
-        assert_eq!(std::fs::read_to_string(&backup).unwrap(), by_0_2);
+        let [there, back] = rollback_blocks();
+        for with_copy in [true, false] {
+            for then in [Then::Writes, Then::Forgets, Then::OnlyReads] {
+                let case = format!("copy {with_copy}, 0.2 {then:?}");
+                let w = world(&format!("rollback-{with_copy}-{then:?}"));
+                // The commands name ~/.config/lofty: a home whose one is the test's directory.
+                let home = Scratch::new(&format!("rollback-home-{with_copy}-{then:?}"));
+                std::fs::create_dir_all(home.0.join(".config")).unwrap();
+                std::os::unix::fs::symlink(&w.tmp.0, home.0.join(".config/lofty")).unwrap();
+                let sh = |block: &str| {
+                    std::process::Command::new("sh")
+                        .args(["-c", block])
+                        .env("HOME", &home.0)
+                        .output()
+                        .unwrap()
+                        .status
+                        .success()
+                };
+                let read = |file: &str| std::fs::read_to_string(w.tmp.0.join(file)).ok();
+                let files = || ["config.json", "config.json.profiles", BACKUP_NAME].map(&read);
+
+                pre_profiles(&w);
+                w.run(ProfilesCommand::Adopt {
+                    name: "home".into(),
+                })
+                .unwrap();
+                add_signed_in(&w, "work", 'w');
+                if !with_copy {
+                    std::fs::remove_file(w.tmp.0.join(BACKUP_NAME)).unwrap();
+                }
+                let (upgraded, copy) = (read("config.json"), read(BACKUP_NAME));
+                assert_eq!(copy.is_some(), with_copy);
+
+                assert!(sh(&there), "{case}");
+                let old = if with_copy { &copy } else { &upgraded };
+                let gone_back = files();
+                assert_eq!(gone_back, [old.clone(), upgraded.clone(), copy.clone()]);
+                // 0.2 runs, and then the block again: nothing is lost either way.
+                assert!(!sh(&there), "{case}");
+                assert_eq!(files(), gone_back, "{case}");
+                let config = w.tmp.0.join("config.json");
+                match then {
+                    Then::Writes => std::fs::write(&config, BY_0_2).unwrap(),
+                    Then::Forgets => std::fs::remove_file(&config).unwrap(),
+                    Then::OnlyReads => {}
+                }
+                assert!(then == Then::OnlyReads || !sh(&there), "{case}");
+                assert_eq!(read("config.json.profiles"), upgraded, "{case}");
+
+                assert!(sh(&back), "{case}");
+                // Only a file 0.2 wrote becomes the copy, never one of this version's.
+                let kept = match then {
+                    Then::Writes => Some(BY_0_2.to_string()),
+                    Then::Forgets | Then::OnlyReads => copy,
+                };
+                let restored = [upgraded, None, kept];
+                assert_eq!(files(), restored, "{case}");
+                assert!(!sh(&back), "{case}");
+                assert_eq!(files(), restored, "{case}");
+
+                assert_eq!(w.names(), ["home", "work"]);
+                let cfg = w.cfg();
+                assert_eq!(cfg.profiles.legacy_owner(), Some(&name("home")));
+                for (profile, c) in [("home", 'a'), ("work", 'w')] {
+                    let stored = w.keys.get(&slot(&cfg, &name(profile))).unwrap().unwrap();
+                    assert_eq!(stored.expose(), key(c).expose());
+                }
+                w.run(ProfilesCommand::Add {
+                    name: "third".into(),
+                })
+                .unwrap();
+                assert_eq!(read(BACKUP_NAME), restored[2], "{case}");
+                assert!(sh(&there), "a later rollback starts afresh: {case}");
+            }
+        }
     }
 
     /// A damaged entry is replaced alone by a new sign-in, and one without the vault's key by
