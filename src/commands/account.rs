@@ -54,7 +54,7 @@ pub enum Cmd {
     /// Maker rebates earned on your resting-order fills.
     ///
     /// Lofty advertises "maker rebates — paid at fill" but documents no rate.
-    /// Verified empirically against paid rebates: it is 50% of the platform fee
+    /// It works out to 50% of the platform fee
     /// on YOUR side of the trade, paid only when your order was the RESTING one.
     /// Cross the book (take liquidity) and you earn nothing.
     ///
@@ -825,14 +825,14 @@ mod rebate_tests {
     }
 
     #[test]
-    fn reproduces_the_rebates_actually_paid() {
-        // Verified against real payouts: a $62.25 buy with a $1.5562 buyer fee
-        // rebated $0.78, and a $52.75 sell with a $1.5825 seller fee rebated $0.79.
+    fn a_rebate_is_half_the_fee_on_our_side() {
+        // Made-up figures: a $40 buy with a $1.00 buyer fee rebates $0.50, and a $50 sell
+        // with a $1.50 seller fee rebates $0.75.
         let trades = [
-            trade("buy", 62.25, 1.55625, 1.8675, 3),
-            trade("sell", 52.75, 1.31875, 1.5825, 2),
+            trade("buy", 40.0, 1.0, 1.2, 3),
+            trade("sell", 50.0, 1.25, 1.5, 2),
         ];
-        let orders = [order("buy", 62.25), order("sell", 52.75)];
+        let orders = [order("buy", 40.0), order("sell", 50.0)];
         let r = rebates(&trades, &orders, None);
         let got: Vec<String> = r["trades"]
             .as_array()
@@ -840,8 +840,8 @@ mod rebate_tests {
             .iter()
             .map(|t| format!("{:.2}", t["rebate"].as_f64().unwrap()))
             .collect();
-        assert_eq!(got, vec!["0.78", "0.79"]);
-        assert!((r["totalRebates"].as_f64().unwrap() - 1.57).abs() < 0.005);
+        assert_eq!(got, vec!["0.50", "0.75"]);
+        assert!((r["totalRebates"].as_f64().unwrap() - 1.25).abs() < 0.005);
         assert_eq!(r["makerFills"], 2);
     }
 
@@ -1073,10 +1073,9 @@ mod breakeven_tests {
 /// Maker rebate as a fraction of the fee paid on your side of a trade.
 ///
 /// Lofty advertises the rebate but publishes no rate (see the project's LOF-11).
-/// Verified against three paid rebates, exact to the cent: a $62.25 buy carrying a
-/// $1.5562 buyer fee rebated $0.78, and a $52.75 sell carrying a $1.5825 seller
-/// fee rebated $0.79. A taker fill — crossing the book — rebated nothing, which
-/// matches "paid at fill" meaning paid to the RESTING side.
+/// It works out to half: with made-up figures, a $40 buy carrying a $1.00 buyer fee
+/// rebates $0.50. A taker fill — crossing the book — rebates nothing, which matches
+/// "paid at fill" meaning paid to the RESTING side.
 const MAKER_REBATE_SHARE: f64 = 0.5;
 
 /// Micro-USDC → USD. Fee amounts arrive in micro-units while prices are plain USD.

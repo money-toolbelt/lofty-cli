@@ -240,8 +240,7 @@ pub fn run(ctx: &Ctx, cmd: &Cmd) -> Result<(), CliError> {
 /// The single owner of the rule: always the `all=true` list, filtered here to
 /// `status == active` (and to the property). The cheaper `?propertyId=` query
 /// reports a partially filled order's ORIGINAL quantity, while `all=true` (and
-/// the single-order GET) report what remains — raw-verified 2026-07-29, same
-/// orderId: 3 vs 2 vs 2. Sizing, covering, or attributing book quantity off the
+/// the single-order GET) report what remains. Sizing, covering, or attributing book quantity off the
 /// stale figure works from a position that no longer exists.
 pub fn open_orders(
     client: &crate::client::LoftyClient,
@@ -730,31 +729,29 @@ mod tests {
 
     #[test]
     fn describe_surfaces_the_recent_window_not_just_the_last_print() {
-        // The live case that motivated this: two healthy quotes vetoed by a single
-        // stale outlier. The last print was $59.26 while the recent median was
-        // ~$61, and nothing in the output said so — so the operator could not tell
-        // an outlier from a genuine repricing.
-        let b = book(vec![63.55], vec![65.00]);
+        // A single stale outlier must not pass for a repricing: with made-up figures, the
+        // last print is $50 while the recent median is $60, and the output says both.
+        let b = book(vec![61.0], vec![63.0]);
         let t = feed(
-            63.66,
-            63.99,
+            61.0,
+            62.0,
             vec![
-                (59.26, 9_000),
-                (61.02, 8_000),
-                (60.92, 7_000),
-                (63.20, 6_000),
-                (61.02, 5_000),
+                (50.0, 9_000),
+                (60.0, 8_000),
+                (59.0, 7_000),
+                (64.0, 6_000),
+                (60.0, 5_000),
             ],
         );
         let d = market_view(Some(&b), Some(&t)).describe();
         assert!(d.contains("median"), "{d}");
         assert!(
-            d.contains("$61.02"),
+            d.contains("$60.00"),
             "median of the window should show: {d}"
         );
         assert!(d.contains("range"), "{d}");
         assert!(
-            d.contains("$59.26") && d.contains("$63.20"),
+            d.contains("$50.00") && d.contains("$64.00"),
             "range ends: {d}"
         );
     }

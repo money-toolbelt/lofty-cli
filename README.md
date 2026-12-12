@@ -376,10 +376,10 @@ rate is recoverable from your own fills, because `account trades` carries
 `buyerFeeAmount` and `sellerFeeAmount`:
 
 **A maker rebate is 50% of the platform fee on your side of the trade**, paid only
-when your order was the *resting* one. Verified to the cent against paid rebates —
-a $62.25 buy with a $1.5562 buyer fee rebated $0.78; a $52.75 sell with a $1.5825
-seller fee rebated $0.79 — and a fill that *crossed* the book rebated nothing,
-which is what "paid at fill" means in practice.
+when your order was the *resting* one. With made-up figures, a $40.00 buy with a
+$1.00 buyer fee rebates $0.50, and a $50.00 sell with a $1.50 seller fee rebates
+$0.75. A fill that *crosses* the book rebates nothing, which is what "paid at fill"
+means in practice.
 
 ```console
 $ lofty --profile <NAME> account rebates
@@ -541,11 +541,11 @@ stop, not to shrug. `--accept-below-market` is the explicit acknowledgement.
 
 **Swap slippage bounds are checked, not trusted.** Every `amm swap` prices a
 fresh quote first and compares your bound against it, reporting the tolerance it
-implies:
+implies (made-up figures):
 
 ```console
 $ lofty --profile <NAME> amm swap --pool-id <ID> --side buy --tokens 1 --max-usdc 56.00
-error: bound $56.00 is 9.2% from the live quote $51.27 — that authorises far more
+error: bound $56.00 is 12.0% from the live quote $50.00 — that authorises far more
 slippage than you likely intend. Use --max-slippage-pct for an exact bound, or
 --allow-high-slippage to proceed.
 ```

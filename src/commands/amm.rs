@@ -73,7 +73,7 @@ pub enum Cmd {
 /// --max-slippage-pct, which derives the bound exactly.
 ///
 /// It matters most under --force, where no prompt is shown and a loose bound would
-/// otherwise pass unseen (exactly how a 9.2% bound got submitted by hand).
+/// otherwise pass unseen.
 const ABSURD_SLIPPAGE_PCT: f64 = 5.0;
 
 pub fn run(ctx: &Ctx, cmd: &Cmd) -> Result<(), CliError> {
@@ -268,13 +268,13 @@ mod tests {
 
     #[test]
     fn slippage_is_measured_against_the_live_quote() {
-        // The bound that actually got submitted by hand: $56 on a ~$51.22 quote.
-        // It reads as 9.3% — comfortably over the 5% backstop, so it is refused.
-        let pct = implied_slippage_pct(56.00, 51.22, true);
-        assert!((pct - 9.33).abs() < 0.05, "{pct}");
+        // Made-up figures: a $56 bound on a $50 quote is 12%, over the 5% backstop, so it
+        // is refused.
+        let pct = implied_slippage_pct(56.00, 50.00, true);
+        assert!((pct - 12.0).abs() < 1e-9, "{pct}");
         assert!(pct > ABSURD_SLIPPAGE_PCT);
         // A 1% bound is well inside it.
-        assert!(implied_slippage_pct(51.73, 51.22, true) < 1.05);
+        assert!(implied_slippage_pct(50.50, 50.00, true) < 1.05);
     }
 
     #[test]
