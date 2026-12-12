@@ -1,11 +1,222 @@
 //! Offline surface tests: flags, exit codes, and the JSON output contract.
-//! No network; nothing here touches the live API.
+//! No network; nothing here touches the live API. Each run gets a home of its own, so the
+//! owner's config is never read, and a keychain service of its own.
+
+use std::path::PathBuf;
 
 use assert_cmd::Command;
 use predicates::prelude::*;
 
+/// A home directory of the test's own, removed when it ends.
+struct Home(PathBuf);
+
+impl Home {
+    fn new(tag: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("lofty-surface-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Home(dir)
+    }
+
+    /// A home whose config has the profiles `home` and `work`.
+    fn with_profiles(tag: &str) -> Self {
+        let home = Self::new(tag);
+        let dir = home.0.join("lofty");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("config.json"),
+            r#"{"profiles": {"home": {}, "work": {}}}"#,
+        )
+        .unwrap();
+        home
+    }
+
+    fn lofty(&self) -> Command {
+        let mut c = Command::cargo_bin("lofty").unwrap();
+        c.env("XDG_CONFIG_HOME", &self.0)
+            .env("HOME", &self.0)
+            .env("USERPROFILE", &self.0)
+            .env("LOFTY_KEYCHAIN_SERVICE", "lofty-cli-surface-test")
+            .env_remove("LOFTY_API_KEY");
+        c
+    }
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 fn lofty() -> Command {
-    Command::cargo_bin("lofty").unwrap()
+    // Leaked on purpose: a command outlives this helper, and the directory is tiny.
+    let home = Box::leak(Box::new(Home::new(&format!(
+        "{:?}",
+        std::thread::current().id()
+    ))));
+    home.lofty()
+}
+
+fn json_of(out: &assert_cmd::assert::Assert) -> serde_json::Value {
+    let stdout = String::from_utf8(out.get_output().stdout.clone()).unwrap();
+    serde_json::from_str(&stdout).expect("stdout is JSON")
+}
+
+#[test]
+fn an_account_command_without_profile_exits_2_listing_the_profiles() {
+    let home = Home::with_profiles("missing");
+    for args in [
+        &["--json", "rewards", "programs"][..],
+        &["--json", "orders", "list"],
+        &["--json", "account", "balance"],
+        &["--json", "account", "positions"],
+        &[
+            "--json",
+            "properties",
+            "orderbook",
+            "01SAMPLEPROP00000000000001",
+        ],
+        &["--json", "properties", "list"],
+        &["--json", "auth", "status"],
+        &["--json", "api", "GET", "/public/v1/account/balance"],
+        &["--json", "config", "set", "username", "someone"],
+    ] {
+        let out = home.lofty().args(args).assert().code(2);
+        let v = json_of(&out);
+        assert_eq!(v["error"]["code"], "usage", "{args:?}");
+        let m = v["error"]["message"].as_str().unwrap();
+        assert!(m.contains("--profile <NAME>"), "{args:?}: {m}");
+        assert!(m.contains("home, work"), "{args:?}: {m}");
+    }
+}
+
+#[test]
+fn an_unknown_profile_exits_2() {
+    let home = Home::with_profiles("unknown");
+    home.lofty()
+        .args(["--profile", "nobody", "rewards", "programs"])
+        .assert()
+        .code(2);
+}
+
+#[test]
+fn with_no_profiles_the_remedy_names_profiles_add() {
+    let home = Home::new("none");
+    home.lofty()
+        .args(["account", "balance"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("profiles add"));
+}
+
+#[test]
+fn commands_that_need_no_account_run_without_profile() {
+    let home = Home::with_profiles("exempt");
+    for args in [
+        &["--version"][..],
+        &["--help"],
+        &["info"],
+        &["--json", "profiles", "list"],
+        &["--json", "catalog", "--group", "lp-rewards"],
+        &["config", "path"],
+        &["--json", "config", "show"],
+        &["completions", "zsh"],
+        &["mcp", "--list-tools"],
+    ] {
+        home.lofty().args(args).assert().success();
+    }
+    // `api --internal` sends no key: it reaches its own refusal of a plain-http URL (before
+    // any network), not the missing-profile error.
+    home.lofty()
+        .args(["api", "--internal", "GET", "http://api.example.invalid/x"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("only https is allowed"));
+}
+
+#[test]
+fn profiles_add_list_rename_remove() {
+    let home = Home::new("crud");
+    let names = || {
+        let out = home
+            .lofty()
+            .args(["--json", "profiles", "list"])
+            .assert()
+            .success();
+        let v = json_of(&out);
+        assert_eq!(v["schema"], "profile-list/v1");
+        v["profiles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["name"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    assert!(names().is_empty());
+    let out = home
+        .lofty()
+        .args(["--json", "profiles", "add", "work"])
+        .assert()
+        .success();
+    assert_eq!(json_of(&out)["action"], "added");
+    home.lofty()
+        .args(["profiles", "add", "home"])
+        .assert()
+        .success();
+    home.lofty()
+        .args(["profiles", "add", "home"])
+        .assert()
+        .code(2);
+    home.lofty()
+        .args(["profiles", "add", "Bad Name"])
+        .assert()
+        .code(2);
+    assert_eq!(names(), ["home", "work"]);
+
+    let out = home
+        .lofty()
+        .args(["--json", "profiles", "rename", "work", "job"])
+        .assert()
+        .success();
+    assert_eq!(json_of(&out)["from"], "work");
+    assert_eq!(names(), ["home", "job"]);
+
+    // Removing asks; with nobody to ask it is exit 6 and changes nothing.
+    home.lofty()
+        .args(["--json", "profiles", "remove", "job"])
+        .assert()
+        .code(6);
+    assert_eq!(names(), ["home", "job"]);
+    home.lofty()
+        .args(["profiles", "remove", "job", "--force"])
+        .assert()
+        .success();
+    assert_eq!(names(), ["home"]);
+}
+
+#[test]
+fn a_profiles_username_is_its_own_setting() {
+    let home = Home::with_profiles("username");
+    home.lofty()
+        .args([
+            "--profile",
+            "work",
+            "config",
+            "set",
+            "username",
+            "work-user",
+        ])
+        .assert()
+        .success();
+    let out = home
+        .lofty()
+        .args(["--json", "config", "show"])
+        .assert()
+        .success();
+    let v = json_of(&out);
+    assert_eq!(v["profiles"]["work"]["username"], "work-user");
+    assert!(v.get("username").is_none());
+    assert!(v["profiles"]["home"].get("username").is_none());
 }
 
 #[test]
@@ -115,9 +326,13 @@ fn mutations_refuse_to_run_unconfirmed_when_non_interactive() {
     // Confirmation is checked before auth/network, so a valid-but-unconfirmed
     // mutation in non-interactive mode is deterministically exit 6 — it never
     // reaches the keychain or the API, and no order is placed.
-    let out = lofty()
+    let home = Home::with_profiles("unconfirmed");
+    let out = home
+        .lofty()
         .args([
             "--json",
+            "--profile",
+            "work",
             "orders",
             "create",
             "--property-id",
@@ -138,8 +353,11 @@ fn mutations_refuse_to_run_unconfirmed_when_non_interactive() {
 
 #[test]
 fn amm_swap_requires_slippage_bounds() {
-    lofty()
+    let home = Home::with_profiles("slippage");
+    home.lofty()
         .args([
+            "--profile",
+            "work",
             "amm",
             "swap",
             "--pool-id",
@@ -152,8 +370,10 @@ fn amm_swap_requires_slippage_bounds() {
         .assert()
         .code(2)
         .stderr(predicate::str::contains("--max-usdc"));
-    lofty()
+    home.lofty()
         .args([
+            "--profile",
+            "work",
             "amm",
             "swap",
             "--pool-id",
@@ -291,8 +511,15 @@ fn account_portfolio_help_renders() {
 
 #[test]
 fn api_refuses_a_plain_http_url_before_the_keychain() {
-    lofty()
-        .args(["api", "GET", "http://api.example.invalid/v1/account"])
+    let home = Home::with_profiles("plain-http");
+    home.lofty()
+        .args([
+            "--profile",
+            "work",
+            "api",
+            "GET",
+            "http://api.example.invalid/v1/account",
+        ])
         .assert()
         .code(2)
         .stderr(predicate::str::contains("only https is allowed"));

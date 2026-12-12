@@ -4,6 +4,35 @@ All notable changes to `lofty-cli` are documented here, from 0.2.0 on. Newest fi
 project follows [SemVer](https://semver.org/); until 1.0, minors carry the breaking-change
 signal.
 
+## 0.3.0 — unreleased
+
+- **Breaking: `--profile <NAME>` is required on every command that touches an account.**
+  `lofty` is profile-based (one Lofty account per profile); there is no default profile, not
+  even when only one exists, and no environment variable picks one. Without the flag a command
+  exits 2 listing the profiles. Every Lofty API read needs a key, so this covers `auth`,
+  `properties`, `rewards`, `amm`, `account`, `orders`, `quote`, `api` and
+  `config set|unset username`. Callers (scripts, launchd jobs, other CLIs) must pass it, e.g.
+  `lofty --json --profile <NAME> rewards programs`, `lofty --profile <NAME> auth status --json`.
+- Need no profile: `--help`, `--version`, `info`, `profiles …`, `config path|show`,
+  `config set|unset base_url`, `catalog`, `api --internal`, `self-update`, `completions` and
+  `mcp --list-tools`.
+- **Upgrading: name the existing sign-in once with `lofty profiles adopt <NAME>`.** The key
+  stays in its keychain item (`api-key` in `piekstra.lofty`), so its Always Allow grant carries
+  over, and adopt looks for it without a keychain dialog. The old top-level `username` becomes
+  that profile's.
+- New `lofty profiles list|add|rename|remove|adopt`. A profile added since keeps its key in an
+  encrypted vault (`~/.config/lofty/vault/`, entry `<profile>/api-key`, one keychain item for
+  every profile); `rename` moves it and `remove` deletes it.
+- `config set username` sets the `--profile`'s own username.
+- `auth logout --forget` removes the profile's key and username (and the connector token, as
+  before); it no longer clears the whole config, so other profiles and `base_url` stay.
+- `lofty mcp` serves one account: `lofty --profile <NAME> mcp`, or, without `--profile`, the
+  key in `$LOFTY_API_KEY` (the Claude Desktop extension, unchanged). With both, a call is
+  refused; with neither, a call fails naming the profiles. `--list-tools` needs neither. Claude
+  Code's registration becomes `claude mcp add lofty -- lofty --profile <NAME> mcp`.
+- `$LOFTY_KEYCHAIN_SERVICE` names another keychain service, for tests.
+- cli-common v0.49.0, up from v0.29.0. serde_json 1.0.157 (RUSTSEC-2026-0649, -0650, -0659) and pin-project-lite 0.2.19 (0.2.17 was yanked), for cargo-deny.
+
 ## 0.2.3 — 2026-11-04
 
 - `lofty_trades`: a row with no `tradeId` is an upstream error. It used to fall to the count within its day.

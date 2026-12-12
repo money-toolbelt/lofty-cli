@@ -8,7 +8,7 @@ in a public issue.
 
 | Secret | Where it lives | Notes |
 | --- | --- | --- |
-| Lofty API key | OS keychain, service `piekstra.lofty`, item `api-key`. For the MCP tools only, `$LOFTY_API_KEY` comes first, and the Claude Desktop extension keeps its key in Claude Desktop's settings and passes it that way | Sent only to `base_url`, `https://api.lofty.ai` unless you changed it in your own config file. `base_url` and `lofty api` URLs must be `https`: plain `http` is refused except to this machine, and so is a redirect that leaves `https` |
+| Lofty API key | One per profile, in the CLI's vault (`~/.config/lofty/vault/`, owner-only files, XChaCha20-Poly1305, its key in the OS keychain as service `piekstra.lofty`, item `vault-key`) as entry `<profile>/api-key`; the profile that adopted the pre-0.3 key reads it where it always was, item `api-key` in `piekstra.lofty`. For the MCP tools started without `--profile`, `$LOFTY_API_KEY`, and the Claude Desktop extension keeps its key in Claude Desktop's settings and passes it that way | Sent only to `base_url`, `https://api.lofty.ai` unless you changed it in your own config file. `base_url` and `lofty api` URLs must be `https`: plain `http` is refused except to this machine, and so is a redirect that leaves `https` |
 | `--http` bearer token | OS keychain, service `piekstra.lofty`, item `mcp-http-token`, or `LOFTY_MCP_TOKEN`; **a copy in your Cloudflare Worker**, as its `HOME_LOFTY_TOKEN` secret | Only if you use `lofty mcp --http`. It admits a caller to the read-only tools. It signs in to nothing at Lofty |
 
 Secrets never go on argv, in a log or in a file in this repository. Config is non-secret, and
@@ -30,11 +30,13 @@ what a model passes cannot name another endpoint, even for a read. `src/mcp/test
 this to the requests the tools actually make. Create a read-only key for this all the same: a
 read-only key cannot trade whatever runs it.
 
-The server reads the config and the key on each call and holds neither between calls, so a new
-key applies on the next call. A tool never prompts for a key or creates a keychain item: a
-missing or rejected key in the keychain is an error asking the user to run `lofty auth login
---overwrite` in a terminal, and one from `$LOFTY_API_KEY`, which wins over the keychain, asks them
-to correct it where it is set, such as the Claude Desktop extension's settings. On macOS a binary macOS has not granted raises a keychain prompt on
+The server serves one account: the profile it was started with (`lofty --profile <NAME> mcp`), or
+the key in `$LOFTY_API_KEY`. Started with both, every call is refused rather than pick one; with
+neither, every call fails naming the profiles, and none falls back to a default. It reads the
+config and the key on each call and holds neither between calls, so a new key applies on the next
+call. A tool never prompts for a key or creates a keychain item: a missing or rejected profile key
+is an error asking the user to run `lofty --profile <NAME> auth login --overwrite` in a terminal,
+and one from `$LOFTY_API_KEY` asks them to correct it where it is set, such as the Claude Desktop extension's settings. On macOS a binary macOS has not granted raises a keychain prompt on
 a call, and a server left unattended waits on it. The Claude Desktop extension does not read the
 keychain for the key, since it is given one.
 
@@ -52,7 +54,9 @@ sees it.
 their way to Claude. Who holds what, and what a leaked token can do, is in the connector's
 [threat model](https://github.com/piekstra/cli-common/blob/main/connector/README.md#threat-model).
 
-`lofty auth logout --forget` removes the API key and `mcp-http-token`. A server already running
+`lofty --profile <NAME> auth logout --forget` removes that profile's API key and username, and
+`mcp-http-token`; the profile's name and every other profile stay (`lofty profiles remove <NAME>`
+removes a profile and its key). A server already running
 keeps the token it started with and goes on answering, without a key, until it is stopped; plain
 `auth logout` clears nothing. To revoke the connector's access and keep serving, run `lofty mcp
 --new-token --overwrite` and restart the server (`launchctl kickstart -k gui/$(id

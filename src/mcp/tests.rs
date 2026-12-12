@@ -760,14 +760,19 @@ fn failing_with(e: fn() -> CliError) -> String {
 
 #[test]
 fn a_missing_or_rejected_key_names_the_one_command_that_fixes_it() {
-    let no_key: fn() -> CliError = || api_key(None, || Ok(None)).err().unwrap();
+    let no_key: fn() -> CliError = || {
+        api_key(None, Some("home"), |_| Ok(None), &Config::default())
+            .err()
+            .unwrap()
+    };
     let rejected: fn() -> CliError =
         || CliError::Auth("invalid or revoked API key (unauthorized): no".into());
     for e in [no_key, rejected] {
         let says = failing_with(e);
         assert!(says.starts_with("auth:"), "{says}");
         assert_eq!(
-            says.matches("`lofty auth login --overwrite`").count(),
+            says.matches("`lofty --profile <NAME> auth login --overwrite`")
+                .count(),
             1,
             "{says}"
         );
@@ -836,23 +841,63 @@ fn dummy_key() -> String {
     format!("lofty_test_{}", "a".repeat(32))
 }
 
+fn no_read(_: &str) -> Result<Option<Secret>, CliError> {
+    panic!("the keychain was read")
+}
+
 #[test]
-fn the_environment_wins_and_the_keychain_is_not_read() {
-    let key = api_key(Some(dummy_key()), || panic!("the keychain was read")).unwrap();
+fn without_a_profile_the_environment_is_used_and_the_keychain_is_not_read() {
+    let key = api_key(Some(dummy_key()), None, no_read, &Config::default()).unwrap();
     assert_eq!(key.expose(), dummy_key());
 }
 
 #[test]
-fn an_empty_variable_falls_through_to_the_keychain() {
-    let key = api_key(Some("  ".into()), || Ok(Some(Secret::new(dummy_key())))).unwrap();
+fn the_profiles_key_is_read_when_the_server_names_one() {
+    let key = api_key(
+        Some("  ".into()),
+        Some("home"),
+        |name| {
+            assert_eq!(name, "home");
+            Ok(Some(Secret::new(dummy_key())))
+        },
+        &Config::default(),
+    )
+    .unwrap();
     assert_eq!(key.expose(), dummy_key());
+}
+
+#[test]
+fn a_profile_and_a_passed_in_key_together_are_refused() {
+    let e = api_key(Some(dummy_key()), Some("home"), no_read, &Config::default())
+        .err()
+        .unwrap();
+    assert_eq!(e.exit_code(), 2);
+    assert!(e.to_string().contains(KEY_VAR), "{e}");
+}
+
+#[test]
+fn with_neither_a_call_names_the_profiles_and_reads_nothing() {
+    let mut cfg = Config::default();
+    cfg.profiles
+        .add(pk_cli_config::profile::ProfileName::parse("home").unwrap());
+    let e = api_key(Some("  ".into()), None, no_read, &cfg)
+        .err()
+        .unwrap();
+    assert_eq!(e.exit_code(), 2);
+    assert!(e.to_string().contains("--profile <NAME>"), "{e}");
+    assert!(e.to_string().contains("home"), "{e}");
 }
 
 #[test]
 fn a_malformed_variable_is_refused_without_repeating_it() {
-    let e = api_key(Some("not-a-key-value".into()), || panic!("read"))
-        .err()
-        .unwrap();
+    let e = api_key(
+        Some("not-a-key-value".into()),
+        None,
+        no_read,
+        &Config::default(),
+    )
+    .err()
+    .unwrap();
     let m = e.to_string();
     assert!(m.contains(KEY_VAR), "{m}");
     assert!(!m.contains("not-a-key-value"), "{m}");

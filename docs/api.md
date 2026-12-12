@@ -10,8 +10,10 @@ are invisible from the outside.
 
 Lofty's official, documented wire contract (the `@loftyaicode/sdk` package).
 Auth is `Authorization: Bearer lofty_live_…`, a key minted in the dashboard and
-stored only in the OS keychain. Every domain command in this CLI targets this
-surface, and `lofty api` is its raw passthrough.
+kept per profile in the CLI's vault (its key in the OS keychain). Every read
+needs it — an unauthenticated `GET /public/v1/properties` answers `401` — so every
+domain command in this CLI takes `--profile <NAME>`, and `lofty --profile <NAME>
+api` is its raw passthrough.
 
 The key's permission model has exactly **one** axis: read-only versus
 read-and-trade. A trading-disabled key refuses mutations and nothing else —

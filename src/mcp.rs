@@ -6,10 +6,12 @@
 //! so a tool cannot: it reaches Lofty only through [`Reads`], whose one method is a `GET`,
 //! over paths built here from fixed text and a checked property id.
 //!
-//! The key is read once per call, from `$LOFTY_API_KEY` (how the Claude Desktop extension
-//! passes it) and then the keychain, and is not held between calls, so a new one applies on
-//! the next. A rejected key's error names where that key came from, since `auth login` does
-//! not replace a variable. An API key does not rotate, so nothing here renews anything or
+//! The key is read once per call, from the profile the server was started with (`lofty
+//! --profile <NAME> mcp`), or, started without one, from `$LOFTY_API_KEY` (how the Claude
+//! Desktop extension passes it). It is not held between calls, so a new one applies on the
+//! next. Started with neither, a call fails naming the profiles; `--list-tools` needs neither.
+//! A rejected key's error names where that key came from, since `auth login` does not
+//! replace a variable. An API key does not rotate, so nothing here renews anything or
 //! takes a lock.
 //!
 //! An answer Lofty did not give is an error and never a zero: a field of the wrong type
@@ -18,13 +20,14 @@
 
 use std::time::{Duration, Instant};
 
+use pk_cli_config::profile;
 use pk_cli_config::ConfigStore;
 use pk_cli_core::{dates, CliError, Reason};
 use pk_cli_mcp::{
     parse_args, ListArgs, Order, Page, PageRequest, PositionKey, PositionRequest, Server, ToolDef,
     ToolError, ToolOutput, Toolset,
 };
-use pk_cli_secrets::{CredentialStore, Secret};
+use pk_cli_secrets::Secret;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -33,7 +36,8 @@ use crate::client::LoftyClient;
 use crate::commands::book::{self, BookSide};
 use crate::commands::orders::is_open;
 use crate::commands::portfolio::RentStatus;
-use crate::config::{Config, KEYCHAIN_ACCOUNT};
+use crate::config::Config;
+use crate::profile::Keys;
 
 pub const ACCOUNT_TOOL: &str = "lofty_account";
 pub const ORDERS_TOOL: &str = "lofty_orders";
@@ -42,7 +46,7 @@ pub const PROPERTY_TOOL: &str = "lofty_property";
 
 /// How a person gives this CLI a key. `auth login` refuses to replace a stored one
 /// without `--overwrite`, and `--overwrite` is harmless when there is none.
-const SIGN_IN: &str = "lofty auth login --overwrite";
+const SIGN_IN: &str = "lofty --profile <NAME> auth login --overwrite";
 
 /// The environment variable the Claude Desktop extension passes its key in.
 pub const KEY_VAR: &str = "LOFTY_API_KEY";
@@ -79,12 +83,13 @@ pub trait Source {
 
 pub struct LiveSource {
     store: ConfigStore,
-    creds: CredentialStore,
+    /// The `--profile` the server was started with.
+    profile: Option<String>,
 }
 
 impl LiveSource {
-    pub fn new(store: ConfigStore, creds: CredentialStore) -> Self {
-        Self { store, creds }
+    pub fn new(store: ConfigStore, profile: Option<String>) -> Self {
+        Self { store, profile }
     }
 }
 
@@ -93,14 +98,20 @@ impl Source for LiveSource {
 
     fn open(&self) -> Result<LoftyClient, CliError> {
         let cfg: Config = self.store.load()?;
-        let key = api_key(std::env::var(KEY_VAR).ok(), || {
-            self.creds.get(KEYCHAIN_ACCOUNT)
-        })?;
+        let key = api_key(
+            std::env::var(KEY_VAR).ok(),
+            self.profile.as_deref(),
+            |name| {
+                let name = profile::require(Some(name), &cfg.profiles, crate::BIN)?;
+                Keys::for_binary()?.get(&crate::profile::slot(&cfg, &name))
+            },
+            &cfg,
+        )?;
         LoftyClient::with_key(&cfg, key.expose())
     }
 
     fn key_is_passed_in(&self) -> bool {
-        passed_in(std::env::var(KEY_VAR).ok()).is_some()
+        self.profile.is_none() && passed_in(std::env::var(KEY_VAR).ok()).is_some()
     }
 }
 
@@ -109,18 +120,32 @@ fn passed_in(from_env: Option<String>) -> Option<String> {
     from_env.filter(|k| !k.trim().is_empty())
 }
 
-/// The key a call uses. A malformed variable is refused here, without repeating it, rather
-/// than sent to Lofty.
+/// The key a call uses: the profile's when the server was started with `--profile`, else
+/// the one passed in `$LOFTY_API_KEY`. Both at once is refused, since they can name two
+/// accounts; neither is the missing-profile error. A malformed variable is refused here,
+/// without repeating it, rather than sent to Lofty.
 fn api_key(
     from_env: Option<String>,
-    stored: impl FnOnce() -> Result<Option<Secret>, CliError>,
+    profile: Option<&str>,
+    stored: impl FnOnce(&str) -> Result<Option<Secret>, CliError>,
+    cfg: &Config,
 ) -> Result<Secret, CliError> {
-    match passed_in(from_env) {
-        Some(key) if crate::looks_like_key(key.trim()) => Ok(Secret::new(key.trim())),
-        Some(_) => Err(CliError::Auth(format!(
+    match (passed_in(from_env), profile) {
+        (Some(_), Some(_)) => Err(CliError::Usage(format!(
+            "both --profile and ${KEY_VAR} name an API key; start the server with one of them"
+        ))),
+        (None, Some(name)) => stored(name)?
+            .ok_or_else(|| CliError::Auth(format!("profile `{name}` has no API key stored"))),
+        (Some(key), None) if crate::looks_like_key(key.trim()) => Ok(Secret::new(key.trim())),
+        (Some(_), None) => Err(CliError::Auth(format!(
             "${KEY_VAR} is not a Lofty API key (expected lofty_live_… or lofty_test_…)"
         ))),
-        None => stored()?.ok_or_else(|| CliError::Auth("no API key is stored".into())),
+        (None, None) => Err(profile::require(None, &cfg.profiles, crate::BIN)
+            .expect_err("no profile given")
+            .with_remedy(format!(
+                "start the server as `{} --profile <NAME> mcp`, or with ${KEY_VAR} set",
+                crate::BIN
+            ))),
     }
 }
 
@@ -142,7 +167,7 @@ fn tool_err(e: CliError, key_is_passed_in: bool) -> ToolError {
                 )
             } else {
                 "Check any property_id against lofty_account or lofty.ai. If it is right, ask \
-                 the user to run `lofty auth login --overwrite` in a terminal, then call again"
+                 the user to run `lofty --profile <NAME> auth login --overwrite` in a terminal, then call again"
                     .to_string()
             });
         }

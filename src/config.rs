@@ -1,8 +1,10 @@
 //! Non-secret settings (`~/.config/lofty/config.json`).
 //!
-//! The API key lives in the OS keychain (`piekstra.lofty`, account `api-key`), and
-//! `lofty mcp` reads `$LOFTY_API_KEY` first. It is never here.
+//! The API key is never here. A profile's key is the vault entry `<profile>/api-key`; the
+//! profile that adopted the pre-profiles sign-in reads the keychain item `api-key` in
+//! `piekstra.lofty`; and `lofty mcp` without `--profile` reads `$LOFTY_API_KEY`.
 
+use pk_cli_config::profile::Profiles;
 use serde::{Deserialize, Serialize};
 
 /// Official SDK API base (the `@loftyaicode/sdk` wire contract). Auth: `Authorization: Bearer lofty_live_…`.
@@ -12,7 +14,8 @@ pub const DEFAULT_BASE_URL: &str = "https://api.lofty.ai";
 /// open). Reachable via `lofty api --internal`.
 pub const INTERNAL_BASE_URL: &str = "https://api.lofty.ai/prod";
 
-/// Keychain account name the API key is stored under.
+/// Keychain account the API key was stored under before profiles. The profile that
+/// adopts it (`lofty profiles adopt <NAME>`) keeps reading it there.
 pub const KEYCHAIN_ACCOUNT: &str = "api-key";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -21,9 +24,14 @@ pub struct Config {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
 
-    /// Account email (identity label only; secrets stay in the keychain).
+    /// Account email of the pre-profiles sign-in (identity label only). Read for the
+    /// profile that adopted that sign-in; every other profile keeps its own.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
+
+    /// The profiles, one Lofty account each; every account command names one.
+    #[serde(default, skip_serializing_if = "Profiles::is_empty")]
+    pub profiles: Profiles,
 }
 
 impl Config {

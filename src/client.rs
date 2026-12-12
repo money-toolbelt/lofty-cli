@@ -6,12 +6,13 @@
 //! header (deduplicated upstream for 24h). Rate limits per key: 300 reads/min
 //! and 30 writes/min (60/min per account).
 
+use pk_cli_config::profile::ProfileName;
 use pk_cli_core::transport::{require_secure_url, secure_redirects};
 use pk_cli_core::{CliError, Reason};
-use pk_cli_secrets::CredentialStore;
 use serde_json::Value;
 
-use crate::config::{Config, KEYCHAIN_ACCOUNT};
+use crate::config::Config;
+use crate::profile::{self, Keys};
 
 /// A 403 from Lofty. Its remedy is kept apart, since a tool replaces it: its reads are not
 /// trading calls, and a 403 here can mean a wrong key or a path that does not exist.
@@ -55,12 +56,14 @@ fn http_client() -> Result<reqwest::blocking::Client, CliError> {
 }
 
 impl LoftyClient {
-    /// Client for authenticated calls; errors with exit 3 if no key is stored.
-    pub fn new(cfg: &Config, creds: &CredentialStore) -> Result<Self, CliError> {
+    /// Client for `profile`'s authenticated calls; errors with exit 3 if it has no key.
+    pub fn new(cfg: &Config, keys: &Keys, profile: &ProfileName) -> Result<Self, CliError> {
         require_secure_url(&cfg.base_url())?;
-        let key = creds
-            .get(KEYCHAIN_ACCOUNT)?
-            .ok_or_else(|| CliError::Auth("no API key stored — run `lofty auth login`".into()))?;
+        let key = keys.get(&profile::slot(cfg, profile))?.ok_or_else(|| {
+            CliError::Auth(format!(
+                "profile `{profile}` has no API key stored — run `lofty --profile {profile} auth login`"
+            ))
+        })?;
         Ok(Self {
             http: http_client()?,
             base: cfg.base_url(),

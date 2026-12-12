@@ -13,22 +13,30 @@ pub mod properties;
 pub mod quote;
 pub mod rewards;
 
+use pk_cli_config::profile::ProfileName;
 use pk_cli_core::{output, CliError, CommonArgs};
-use pk_cli_secrets::CredentialStore;
 use serde_json::Value;
 
 use crate::client::LoftyClient;
 use crate::config::Config;
+use crate::profile::Keys;
 
 pub struct Ctx<'a> {
     pub common: &'a CommonArgs,
     pub cfg: &'a Config,
-    pub creds: &'a CredentialStore,
+    /// The `--profile` an account command was given, checked before it was dispatched;
+    /// `None` for the commands that need no account (`catalog`, `api --internal`).
+    pub profile: Option<&'a ProfileName>,
 }
 
 impl Ctx<'_> {
+    /// The client for the profile's account. A command reaching this without a profile
+    /// is a bug in dispatch, reported as a usage error rather than a panic.
     pub fn client(&self) -> Result<LoftyClient, CliError> {
-        LoftyClient::new(self.cfg, self.creds)
+        let profile = self.profile.ok_or_else(|| {
+            CliError::Usage("this command acts on an account and needs `--profile <NAME>`".into())
+        })?;
+        LoftyClient::new(self.cfg, &Keys::for_binary()?, profile)
     }
 }
 

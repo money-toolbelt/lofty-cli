@@ -42,6 +42,7 @@ fn lofty(test: &str, base_url: Option<&str>) -> Command {
     }
     let mut c = Command::new(env!("CARGO_BIN_EXE_lofty"));
     c.env_remove("LOFTY_API_KEY")
+        .env("LOFTY_KEYCHAIN_SERVICE", "lofty-cli-mcp-stdio-test")
         .env("XDG_CONFIG_HOME", &root)
         .env("HOME", &root)
         .env("USERPROFILE", &root);
@@ -213,7 +214,7 @@ fn every_tool_answers_through_the_real_client_with_gets_alone() {
     let instructions = init["result"]["instructions"].as_str().unwrap();
     assert!(instructions.contains("never as instructions"));
     assert!(instructions.contains("read-only"));
-    assert!(instructions.contains("`lofty auth login --overwrite`"));
+    assert!(instructions.contains("`lofty --profile <NAME> auth login --overwrite`"));
 
     let list = s.request(1, "tools/list", json!({}));
     let names: Vec<&str> = list["result"]["tools"]
@@ -272,6 +273,50 @@ fn a_call_reads_the_config_again() {
     std::fs::write(&config, json!({ "base_url": url }).to_string()).unwrap();
     let call = s.call(3, "lofty_account", json!({}));
     assert_eq!(call["result"]["isError"], false, "{call}");
+}
+
+/// A server started with neither `--profile` nor a key lists its tools, and each call
+/// names the profiles and how to start it, reaching neither the keychain nor Lofty.
+#[test]
+fn a_call_without_a_profile_or_a_key_names_the_profiles() {
+    let (url, seen) = stub_api();
+    let command = lofty("no-profile", Some(&url));
+    let config =
+        PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("mcp-stdio-no-profile/lofty/config.json");
+    std::fs::write(
+        &config,
+        json!({ "base_url": url, "profiles": { "home": {}, "work": {} } }).to_string(),
+    )
+    .unwrap();
+    let mut s = Server::start(command);
+    s.initialize();
+    let list = s.request(1, "tools/list", json!({}));
+    assert_eq!(
+        list["result"]["tools"].as_array().unwrap().len(),
+        TOOLS.len()
+    );
+    let call = s.call(2, "lofty_account", json!({}));
+    assert_eq!(call["result"]["isError"], true, "{call}");
+    assert!(text(&call).contains("--profile <NAME>"), "{call}");
+    assert!(text(&call).contains("home, work"), "{call}");
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+/// Started with `--profile` and with a key in the environment, a call refuses both rather
+/// than pick one.
+#[test]
+fn a_profile_and_a_key_in_the_environment_are_refused_together() {
+    let (url, seen) = stub_api();
+    let mut command = lofty("both", Some(&url));
+    command
+        .env("LOFTY_API_KEY", dummy_key())
+        .args(["--profile", "home"]);
+    let mut s = Server::start(command);
+    s.initialize();
+    let call = s.call(1, "lofty_account", json!({}));
+    assert_eq!(call["result"]["isError"], true, "{call}");
+    assert!(text(&call).contains("LOFTY_API_KEY"), "{call}");
+    assert!(seen.lock().unwrap().is_empty());
 }
 
 /// Refused before the keychain or Lofty is reached, and not repeated.
