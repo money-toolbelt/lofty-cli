@@ -1345,6 +1345,13 @@ mod tests {
             name: "home".into(),
         })
         .unwrap();
+        // Forgotten and signed in again, the adopted profile's key is still the item 0.2.x
+        // reads, and not a vault entry.
+        forget(&w.store, &w.keys, &name("home")).unwrap();
+        assert!(w.keychain.get(KEYCHAIN_ACCOUNT).unwrap().is_none());
+        let home = slot(&w.cfg(), &name("home"));
+        store_key(&w.store, &w.keys, &name("home"), &home, &key('n')).unwrap();
+        assert!(!w.keys.holds(&Slot::Vault("home/api-key".into())).unwrap());
         for (profile, c) in [("work", 'w'), ("third", 't')] {
             add_signed_in(&w, profile, c);
         }
@@ -1359,7 +1366,8 @@ mod tests {
         }
         assert_eq!(w.names(), ["home"]);
         assert!(w.vault_keys.get("vault-key").unwrap().is_none());
-        assert!(w.keychain.get(KEYCHAIN_ACCOUNT).unwrap().is_some());
+        let kept = w.keychain.get(KEYCHAIN_ACCOUNT).unwrap().unwrap();
+        assert_eq!(kept.expose(), key('n').expose());
         let left = |dir: &Path| {
             let mut files: Vec<String> = std::fs::read_dir(dir)
                 .unwrap()
