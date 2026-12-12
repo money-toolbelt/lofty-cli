@@ -8,7 +8,7 @@ in a public issue.
 
 | Secret | Where it lives | Notes |
 | --- | --- | --- |
-| Lofty API key | One per profile, in the CLI's vault (`~/.config/lofty/vault/`, owner-only files, XChaCha20-Poly1305, its key in the OS keychain as service `piekstra.lofty`, item `vault-key`) as entry `<profile>/api-key`; the profile that adopted the pre-0.3 key reads it where it always was, item `api-key` in `piekstra.lofty`. For the MCP tools started without `--profile`, `$LOFTY_API_KEY`, and the Claude Desktop extension keeps its key in Claude Desktop's settings and passes it that way | Sent only to `base_url`, `https://api.lofty.ai` unless you changed it in your own config file. `base_url` and `lofty api` URLs must be `https`: plain `http` is refused except to this machine, and so is a redirect that leaves `https` |
+| Lofty API key | One per profile, in the CLI's vault (`~/.config/lofty/vault/`, owner-only files, XChaCha20-Poly1305, its key in the OS keychain as service `piekstra.lofty`, item `vault-key`) as entry `<profile>/api-key`; the profile that adopted the pre-0.3 key reads it where it always was, item `api-key` in `piekstra.lofty`. For MCP tools started with `--key-from-env <VAR>` instead of `--profile`, that variable: the Claude Desktop extension keeps its key in Claude Desktop's settings and passes it as `$LOFTY_API_KEY` with `--key-from-env LOFTY_API_KEY`. No variable is read unless that flag names it | Sent only to `base_url`, `https://api.lofty.ai` unless you changed it in your own config file. `base_url` and `lofty api` URLs must be `https`: plain `http` is refused except to this machine, and so is a redirect that leaves `https` |
 | `--http` bearer token | OS keychain, service `piekstra.lofty`, item `mcp-http-token`, or `LOFTY_MCP_TOKEN`; **a copy in your Cloudflare Worker**, as its `HOME_LOFTY_TOKEN` secret | Only if you use `lofty mcp --http`. It admits a caller to the read-only tools. It signs in to nothing at Lofty |
 
 Secrets never go on argv, in a log or in a file in this repository. Config is non-secret, and
@@ -30,13 +30,14 @@ what a model passes cannot name another endpoint, even for a read. `src/mcp/test
 this to the requests the tools actually make. Create a read-only key for this all the same: a
 read-only key cannot trade whatever runs it.
 
-The server serves one account: the profile it was started with (`lofty --profile <NAME> mcp`), or
-the key in `$LOFTY_API_KEY`. Started with both, every call is refused rather than pick one; with
-neither, every call fails naming the profiles, and none falls back to a default. It reads the
+The server serves one account, named when it starts: the profile (`lofty --profile <NAME> mcp`),
+or the key in the variable `--key-from-env` names (`lofty mcp --key-from-env LOFTY_API_KEY`).
+With both, or neither, it does not start (exit 2), and none falls back to a default: a
+`$LOFTY_API_KEY` set without the flag is not read, and the error says so. It reads the
 config and the key on each call and holds neither between calls, so a new key applies on the next
 call. A tool never prompts for a key or creates a keychain item: a missing or rejected profile key
 is an error asking the user to run `lofty --profile <NAME> auth login --overwrite` in a terminal,
-and one from `$LOFTY_API_KEY` asks them to correct it where it is set, such as the Claude Desktop extension's settings. On macOS a binary macOS has not granted raises a keychain prompt on
+and one from an environment variable asks them to correct it where it is set, such as the Claude Desktop extension's settings. On macOS a binary macOS has not granted raises a keychain prompt on
 a call, and a server left unattended waits on it. The Claude Desktop extension does not read the
 keychain for the key, since it is given one.
 

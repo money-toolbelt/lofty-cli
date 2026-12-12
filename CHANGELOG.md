@@ -26,10 +26,14 @@ signal.
 - `config set username` sets the `--profile`'s own username.
 - `auth logout --forget` removes the profile's key and username (and the connector token, as
   before); it no longer clears the whole config, so other profiles and `base_url` stay.
-- `lofty mcp` serves one account: `lofty --profile <NAME> mcp`, or, without `--profile`, the
-  key in `$LOFTY_API_KEY` (the Claude Desktop extension, unchanged). With both, a call is
-  refused; with neither, a call fails naming the profiles. `--list-tools` needs neither. Claude
-  Code's registration becomes `claude mcp add lofty -- lofty --profile <NAME> mcp`.
+- **Breaking: `lofty mcp` serves one account, named when it starts:** `lofty --profile <NAME>
+  mcp`, or `lofty mcp --key-from-env LOFTY_API_KEY` for a key passed in the environment. With
+  neither, or both, it does not start (exit 2), listing the profiles and both forms.
+  `$LOFTY_API_KEY` is no longer read unless `--key-from-env` names it; when it is set without
+  the flag, the error says it was ignored. `--list-tools` and `--new-token` need neither. The
+  Claude Desktop extension passes `--key-from-env LOFTY_API_KEY`, so it keeps working. Claude
+  Code's registration (and the `lofty-cli` plugin's `.mcp.json`) becomes
+  `lofty --profile <NAME> mcp`.
 - `$LOFTY_KEYCHAIN_SERVICE` names another keychain service, for tests.
 - cli-common v0.49.0, up from v0.29.0. serde_json 1.0.157 (RUSTSEC-2026-0649, -0650, -0659) and pin-project-lite 0.2.19 (0.2.17 was yanked), for cargo-deny.
 

@@ -761,7 +761,7 @@ fn failing_with(e: fn() -> CliError) -> String {
 #[test]
 fn a_missing_or_rejected_key_names_the_one_command_that_fixes_it() {
     let no_key: fn() -> CliError = || {
-        api_key(None, Some("home"), |_| Ok(None), &Config::default())
+        api_key(&Account::Profile("home".into()), |_| None, |_| Ok(None))
             .err()
             .unwrap()
     };
@@ -845,56 +845,97 @@ fn no_read(_: &str) -> Result<Option<Secret>, CliError> {
     panic!("the keychain was read")
 }
 
-#[test]
-fn without_a_profile_the_environment_is_used_and_the_keychain_is_not_read() {
-    let key = api_key(Some(dummy_key()), None, no_read, &Config::default()).unwrap();
-    assert_eq!(key.expose(), dummy_key());
+fn no_env(_: &str) -> Option<String> {
+    panic!("an environment variable was read")
 }
 
 #[test]
-fn the_profiles_key_is_read_when_the_server_names_one() {
+fn the_named_variable_is_used_and_the_keychain_is_not_read() {
     let key = api_key(
-        Some("  ".into()),
-        Some("home"),
-        |name| {
-            assert_eq!(name, "home");
-            Ok(Some(Secret::new(dummy_key())))
+        &Account::Env(KEY_VAR.into()),
+        |var| {
+            assert_eq!(var, KEY_VAR);
+            Some(dummy_key())
         },
-        &Config::default(),
+        no_read,
     )
     .unwrap();
     assert_eq!(key.expose(), dummy_key());
 }
 
 #[test]
-fn a_profile_and_a_passed_in_key_together_are_refused() {
-    let e = api_key(Some(dummy_key()), Some("home"), no_read, &Config::default())
-        .err()
-        .unwrap();
-    assert_eq!(e.exit_code(), 2);
-    assert!(e.to_string().contains(KEY_VAR), "{e}");
+fn the_profiles_key_is_read_and_no_variable_is() {
+    let key = api_key(&Account::Profile("home".into()), no_env, |name| {
+        assert_eq!(name, "home");
+        Ok(Some(Secret::new(dummy_key())))
+    })
+    .unwrap();
+    assert_eq!(key.expose(), dummy_key());
 }
 
 #[test]
-fn with_neither_a_call_names_the_profiles_and_reads_nothing() {
-    let mut cfg = Config::default();
-    cfg.profiles
-        .add(pk_cli_config::profile::ProfileName::parse("home").unwrap());
-    let e = api_key(Some("  ".into()), None, no_read, &cfg)
-        .err()
-        .unwrap();
+fn an_empty_named_variable_is_an_auth_error() {
+    let e = api_key(
+        &Account::Env(KEY_VAR.into()),
+        |_| Some("  ".into()),
+        no_read,
+    )
+    .err()
+    .unwrap();
+    assert_eq!(e.exit_code(), 3);
+    assert!(e.to_string().contains("--key-from-env"), "{e}");
+}
+
+fn two_profiles() -> Result<pk_cli_config::profile::Profiles, CliError> {
+    let mut p = pk_cli_config::profile::Profiles::new();
+    for n in ["home", "work"] {
+        p.add(pk_cli_config::profile::ProfileName::parse(n).unwrap());
+    }
+    Ok(p)
+}
+
+#[test]
+fn a_server_names_exactly_one_account_at_the_start() {
+    assert_eq!(
+        Account::at_start(Some("home"), None, true, two_profiles, true).unwrap(),
+        Account::Profile("home".into())
+    );
+    assert_eq!(
+        Account::at_start(None, Some(KEY_VAR), true, two_profiles, true).unwrap(),
+        Account::Env(KEY_VAR.into())
+    );
+    // Both: refused.
+    let e = Account::at_start(Some("home"), Some(KEY_VAR), true, two_profiles, false).unwrap_err();
     assert_eq!(e.exit_code(), 2);
-    assert!(e.to_string().contains("--profile <NAME>"), "{e}");
-    assert!(e.to_string().contains("home"), "{e}");
+    // An unknown profile: refused.
+    let e = Account::at_start(Some("nobody"), None, true, two_profiles, false).unwrap_err();
+    assert_eq!(e.exit_code(), 2);
+    // Listing the tools or making a token names none, and reads no config.
+    assert_eq!(
+        Account::at_start(None, None, false, || panic!("config read"), true).unwrap(),
+        Account::Unneeded
+    );
+}
+
+#[test]
+fn neither_is_refused_naming_the_profiles_both_forms_and_an_ignored_variable() {
+    let e = Account::at_start(None, None, true, two_profiles, true).unwrap_err();
+    assert_eq!(e.exit_code(), 2);
+    let m = format!("{e} {}", e.remedy().unwrap_or_default());
+    assert!(m.contains("home, work"), "{m}");
+    assert!(m.contains("--profile <NAME> mcp"), "{m}");
+    assert!(m.contains("--key-from-env LOFTY_API_KEY"), "{m}");
+    assert!(m.contains("is set but is not read"), "{m}");
+    let e = Account::at_start(None, None, true, two_profiles, false).unwrap_err();
+    assert!(!e.to_string().contains("is set"), "{e}");
 }
 
 #[test]
 fn a_malformed_variable_is_refused_without_repeating_it() {
     let e = api_key(
-        Some("not-a-key-value".into()),
-        None,
+        &Account::Env(KEY_VAR.into()),
+        |_| Some("not-a-key-value".into()),
         no_read,
-        &Config::default(),
     )
     .err()
     .unwrap();

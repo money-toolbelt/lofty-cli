@@ -127,9 +127,16 @@ struct Server {
 }
 
 impl Server {
-    fn start(mut command: Command) -> Self {
+    /// `lofty mcp --key-from-env LOFTY_API_KEY`, the Claude Desktop extension's form.
+    fn start(command: Command) -> Self {
+        Self::start_with(command, &["--key-from-env", "LOFTY_API_KEY"])
+    }
+
+    /// `lofty <command's args> mcp <extra>`.
+    fn start_with(mut command: Command, extra: &[&str]) -> Self {
         let mut child = command
             .arg("mcp")
+            .args(extra)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -275,47 +282,54 @@ fn a_call_reads_the_config_again() {
     assert_eq!(call["result"]["isError"], false, "{call}");
 }
 
-/// A server started with neither `--profile` nor a key lists its tools, and each call
-/// names the profiles and how to start it, reaching neither the keychain nor Lofty.
+/// `lofty mcp` with neither `--profile` nor `--key-from-env` does not start: it names the
+/// profiles and both forms, and says a set `$LOFTY_API_KEY` is not read. Nothing reaches
+/// Lofty.
 #[test]
-fn a_call_without_a_profile_or_a_key_names_the_profiles() {
+fn a_server_without_a_named_account_does_not_start() {
     let (url, seen) = stub_api();
-    let command = lofty("no-profile", Some(&url));
+    let mut command = lofty("no-account", Some(&url));
     let config =
-        PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("mcp-stdio-no-profile/lofty/config.json");
+        PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("mcp-stdio-no-account/lofty/config.json");
     std::fs::write(
         &config,
         json!({ "base_url": url, "profiles": { "home": {}, "work": {} } }).to_string(),
     )
     .unwrap();
-    let mut s = Server::start(command);
-    s.initialize();
-    let list = s.request(1, "tools/list", json!({}));
-    assert_eq!(
-        list["result"]["tools"].as_array().unwrap().len(),
-        TOOLS.len()
-    );
-    let call = s.call(2, "lofty_account", json!({}));
-    assert_eq!(call["result"]["isError"], true, "{call}");
-    assert!(text(&call).contains("--profile <NAME>"), "{call}");
-    assert!(text(&call).contains("home, work"), "{call}");
+    let out = command
+        .env("LOFTY_API_KEY", dummy_key())
+        .arg("mcp")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("home, work"), "{err}");
+    assert!(err.contains("--profile <NAME> mcp"), "{err}");
+    assert!(err.contains("--key-from-env LOFTY_API_KEY"), "{err}");
+    assert!(err.contains("is set but is not read"), "{err}");
     assert!(seen.lock().unwrap().is_empty());
 }
 
-/// Started with `--profile` and with a key in the environment, a call refuses both rather
-/// than pick one.
+/// `--profile` and `--key-from-env` together name two accounts: the server does not start.
 #[test]
-fn a_profile_and_a_key_in_the_environment_are_refused_together() {
+fn a_profile_and_a_key_from_the_environment_are_refused_together() {
     let (url, seen) = stub_api();
     let mut command = lofty("both", Some(&url));
-    command
+    let out = command
         .env("LOFTY_API_KEY", dummy_key())
-        .args(["--profile", "home"]);
-    let mut s = Server::start(command);
-    s.initialize();
-    let call = s.call(1, "lofty_account", json!({}));
-    assert_eq!(call["result"]["isError"], true, "{call}");
-    assert!(text(&call).contains("LOFTY_API_KEY"), "{call}");
+        .args([
+            "--profile",
+            "home",
+            "mcp",
+            "--key-from-env",
+            "LOFTY_API_KEY",
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("not both"));
     assert!(seen.lock().unwrap().is_empty());
 }
 

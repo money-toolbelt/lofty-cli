@@ -12,8 +12,9 @@ Claude Code specifics:
   don't execute them. If you must, they require explicit `--force`.
 - **Secrets:** each profile's API key is in the vault (`~/.config/lofty/vault/`, its key in
   the OS keychain `piekstra.lofty`), the adopted pre-profiles key in the keychain item
-  `api-key`, and `lofty mcp` without `--profile` reads `$LOFTY_API_KEY`. Never run the
-  installed `lofty` against the real keychain to test. Never print it, put it on argv, or write it to a file.
+  `api-key`, and `lofty mcp --key-from-env <VAR>` reads the variable it names (no other
+  variable picks an account). Never print a key, put it on argv, or write it to a file, and
+  never run the installed `lofty` against the real keychain to test.
 - **`lofty mcp` stays read-only.** No tool may place or cancel an order, swap or change
   anything, even though the CLI and the key can (see AGENTS.md, `src/mcp.rs`).
 - **"Deployed" means released + installed.** A CLI change isn't live until a

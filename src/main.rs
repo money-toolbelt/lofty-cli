@@ -7,7 +7,7 @@
 //! (cli-common DESIGN.md §2.5): there is no default profile. Commands that need no account
 //! run without it: `--help`, `--version`, `info`, `profiles`, `config path|show` and
 //! `config set|unset base_url`, `catalog`, `api --internal`, `self-update`, `completions`,
-//! and `mcp --list-tools` (a running `mcp` takes `--profile`, or `$LOFTY_API_KEY`).
+//! and `mcp --list-tools` (a running `mcp` takes `--profile`, or `--key-from-env <VAR>`).
 
 mod catalog;
 mod client;
@@ -92,15 +92,29 @@ enum Command {
     /// and one property's market.
     ///
     /// For Claude Code (`claude mcp add lofty -- lofty --profile <NAME> mcp`), Claude
-    /// Desktop (its key in $LOFTY_API_KEY) and any MCP client. With --http, on 127.0.0.1 behind a bearer token, for your own
-    /// Cloudflare Worker (see README). No tool can place or cancel an order or swap.
-    Mcp(pk_cli_mcp::McpArgs),
+    /// Desktop (`lofty mcp --key-from-env LOFTY_API_KEY`) and any MCP client. With --http, on
+    /// 127.0.0.1 behind a bearer token, for your own Cloudflare Worker (see README). No tool
+    /// can place or cancel an order or swap.
+    Mcp(McpCmd),
     /// Update to the latest release from GitHub.
     SelfUpdate(SelfUpdateArgs),
     /// Print a shell completion script.
     Completions { shell: Shell },
     /// Machine-readable capability discovery (cli-info/v1).
     Info,
+}
+
+/// `lofty mcp`: the shared MCP flags, and the account it serves when it is not a profile.
+#[derive(clap::Args, Debug)]
+struct McpCmd {
+    #[command(flatten)]
+    mcp: pk_cli_mcp::McpArgs,
+
+    /// Serve the account of the API key in this environment variable instead of a
+    /// --profile, e.g. `--key-from-env LOFTY_API_KEY` (how the Claude Desktop extension
+    /// passes the key its user typed in). No variable is read unless named here.
+    #[arg(long, value_name = "VAR", conflicts_with_all = ["list_tools", "new_token"])]
+    key_from_env: Option<String>,
 }
 
 #[derive(Subcommand, Debug)]
@@ -163,11 +177,16 @@ fn run(cli: &Cli) -> Result<(), CliError> {
     // Before the config is read: listing the tools reads no file and no credential,
     // and a running server reads both on each call, so a later `auth login` or
     // `config set` applies and a malformed file is one tool's error, not no server.
-    if let Command::Mcp(args) = &cli.command {
-        return pk_cli_mcp::run(
-            args,
-            LoftyTools::new(LiveSource::new(store, cli.profile.profile.clone())),
-        );
+    if let Command::Mcp(cmd) = &cli.command {
+        // The account is named at the start, so a server never comes up on a guess.
+        let account = mcp::Account::at_start(
+            cli.profile.profile.as_deref(),
+            cmd.key_from_env.as_deref(),
+            !(cmd.mcp.list_tools || cmd.mcp.new_token),
+            || Ok(store.load::<Config>()?.profiles),
+            std::env::var(mcp::KEY_VAR).is_ok_and(|v| !v.trim().is_empty()),
+        )?;
+        return pk_cli_mcp::run(&cmd.mcp, LoftyTools::new(LiveSource::new(store, account)));
     }
     let cfg: Config = store.load()?;
     // First, before any keychain or network work: an account command names its profile.

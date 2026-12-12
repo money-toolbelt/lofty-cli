@@ -46,8 +46,9 @@ The key is verified against `/account/balance` before it's stored (skip with
 `--no-verify`) and is kept encrypted in the CLI's vault (`~/.config/lofty/vault/`, its key in
 the OS keychain, service `piekstra.lofty`) — never in plain text on disk, never in argv, never
 in logs. Enable **Trading** on the key in your Lofty dashboard to place/cancel orders and swap.
-The one other source is `$LOFTY_API_KEY`, which only `lofty mcp` reads
-([Use with Claude](#use-with-claude)).
+The one other source is an environment variable that `lofty mcp --key-from-env <VAR>` names,
+for the Claude Desktop extension ([Use with Claude](#use-with-claude)); no variable is read
+without that flag.
 
 ## Profiles
 
@@ -425,9 +426,10 @@ for numbers. Token counts and percents stay numbers.
 
 **Give it a key first.** Run `lofty --profile <NAME> auth login` in a terminal (see
 [Quick start](#quick-start)). Claude Code and `--http` serve one profile, named when the server
-starts (`lofty --profile <NAME> mcp`), and read its key on each call. Started without a profile
-or `$LOFTY_API_KEY`, the server still lists its tools, and each call fails naming the profiles;
-started with both, each call is refused rather than pick one. When the key is missing or rejected
+starts (`lofty --profile <NAME> mcp`), and read its key on each call. Started with neither
+`--profile` nor `--key-from-env`, or with both, the server does not start (exit 2): it names the
+profiles and both forms. A `$LOFTY_API_KEY` set without `--key-from-env` is not read.
+`--list-tools` needs neither. When the key is missing or rejected
 the tools say so and ask you to run `lofty --profile <NAME> auth login --overwrite`. They never ask
 for it themselves.
 
@@ -447,11 +449,11 @@ $ claude mcp add lofty -- lofty --profile <NAME> mcp
 
 **Claude Desktop.** Download `lofty-<version>.mcpb` from the
 [latest release](https://github.com/money-toolbelt/lofty-cli/releases/latest) and open it. It asks for your
-API key, keeps it in Claude Desktop's settings and passes it to the bundled `lofty` as
-`$LOFTY_API_KEY`, so it touches no keychain. A key that is wrong or revoked is changed in the
-extension's settings, and the tools say so. A non-empty `$LOFTY_API_KEY` wins wherever the server
-starts, so `lofty auth login` does not replace it. The extension needs no profile: its key names
-the account.
+API key, keeps it in Claude Desktop's settings and starts the bundled `lofty` as
+`lofty mcp --key-from-env LOFTY_API_KEY` with the key in `$LOFTY_API_KEY`, so it touches no
+keychain and needs no profile: the key you typed into the extension names the account. A key
+that is wrong or revoked is changed in the extension's settings, and the tools say so;
+`lofty auth login` does not replace it.
 
 Any other MCP client that launches a local server can run `lofty --profile <NAME> mcp`.
 

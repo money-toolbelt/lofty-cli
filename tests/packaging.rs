@@ -66,7 +66,8 @@ fn the_manifest_lists_exactly_the_served_tools() {
 }
 
 /// The API key can be pasted, so the extension takes it as a sensitive setting and passes
-/// it as `$LOFTY_API_KEY` on every platform, and nothing else.
+/// it as `$LOFTY_API_KEY` on every platform, and nothing else, naming that variable with
+/// `--key-from-env` (no variable is read without it).
 #[test]
 fn every_platform_runs_mcp_with_the_key_from_a_sensitive_setting() {
     let m = manifest();
@@ -83,7 +84,11 @@ fn every_platform_runs_mcp_with_the_key_from_a_sensitive_setting() {
         configs.push(config["platform_overrides"][os].clone());
     }
     for c in &configs {
-        assert_eq!(c["args"], json!(["mcp"]), "{c}");
+        assert_eq!(
+            c["args"],
+            json!(["mcp", "--key-from-env", "LOFTY_API_KEY"]),
+            "{c}"
+        );
         assert!(
             c["command"]
                 .as_str()

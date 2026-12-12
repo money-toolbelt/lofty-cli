@@ -58,8 +58,9 @@ Run `make verify` before considering a change done — it's exactly what CI runs
 - `src/profile.rs` — profiles (cli-common `DESIGN.md` §2.5): where a profile's key lives
   (vault entry `<profile>/api-key`, or the pre-profiles keychain item `api-key` for the
   profile that adopted it), per-profile settings (`username`), and the `profiles` command's
-  `ProfileHost`. `lofty mcp` without `--profile` reads `$LOFTY_API_KEY`, which is how the
-  `.mcpb` passes its key.
+  `ProfileHost`. `lofty mcp` serves one account named at its start: `--profile <NAME>`,
+  or `--key-from-env <VAR>`, which is how the `.mcpb` passes its key. With neither or both
+  it does not start, and no environment variable is read unless that flag names it.
 - `src/catalog.rs` — the observed endpoint inventory (a static harvest of the
   website bundle; never live-verified, and records no HTTP method).
 - `tests/` — offline contract/shape tests + `tests/fixtures/` (see its README);
@@ -88,8 +89,9 @@ Run `make verify` before considering a change done — it's exactly what CI runs
 - **Read-only by default.** Mutations (`orders create/cancel`, `amm swap`)
   prompt for confirmation and require `--force` to run non-interactively (exit 6
   otherwise). Writes carry an automatic `Idempotency-Key`.
-- **Secrets** come from the OS keychain or stdin, or for `lofty mcp` alone a named
-  environment variable (`$LOFTY_API_KEY`, `$LOFTY_MCP_TOKEN`) — never argv, never logs,
+- **Secrets** come from the OS keychain or stdin, or for `lofty mcp` alone an environment
+  variable (the one `--key-from-env` names, and `$LOFTY_MCP_TOKEN` for `--http`'s bearer
+  token) — never argv, never logs,
   never a file in the repo.
 
 ## Safety & privacy (this ships to a public repo and trades real money)

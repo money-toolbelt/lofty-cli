@@ -2,7 +2,7 @@
 //!
 //! The API key is never here. A profile's key is the vault entry `<profile>/api-key`; the
 //! profile that adopted the pre-profiles sign-in reads the keychain item `api-key` in
-//! `piekstra.lofty`; and `lofty mcp` without `--profile` reads `$LOFTY_API_KEY`.
+//! `piekstra.lofty`; and `lofty mcp --key-from-env <VAR>` reads the variable it names.
 
 use pk_cli_config::profile::Profiles;
 use serde::{Deserialize, Serialize};

@@ -29,7 +29,9 @@
     "mcp_config": {
       "command": "${__dirname}/server/lofty",
       "args": [
-        "mcp"
+        "mcp",
+        "--key-from-env",
+        "LOFTY_API_KEY"
       ],
       "env": {
         "LOFTY_API_KEY": "${user_config.api_key}"
@@ -38,7 +40,9 @@
         "win32": {
           "command": "${__dirname}/server/lofty.exe",
           "args": [
-            "mcp"
+            "mcp",
+            "--key-from-env",
+            "LOFTY_API_KEY"
           ],
           "env": {
             "LOFTY_API_KEY": "${user_config.api_key}"
@@ -47,7 +51,9 @@
         "linux": {
           "command": "${__dirname}/server/linux/lofty",
           "args": [
-            "mcp"
+            "mcp",
+            "--key-from-env",
+            "LOFTY_API_KEY"
           ],
           "env": {
             "LOFTY_API_KEY": "${user_config.api_key}"
