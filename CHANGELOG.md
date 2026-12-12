@@ -26,7 +26,8 @@ signal.
   Do not remove the adopted profile: that deletes the key from before profiles. If it was adopted with
   0.4, 0.3 refuses the config whatever its name is, so edit `~/.config/lofty/config.json` by hand, last
   and with no `lofty` running. In `profiles`, delete the `storage_name` line of the adopted profile and
-  keep its `legacy_credential`; then, when no entry has a `storage_name` any more, delete the first
+  keep its `legacy_credential` (if `storage_name` was the last line of its entry, delete the comma at
+  the end of the line before it too); then, when no entry has a `storage_name` any more, delete the first
   entry, whose key is `this file was written by a newer version of this program; …`. Going back to
   0.2.x needs none of this: follow "Rolling back to 0.2.x" under 0.3.0, where the copy is made for you.
 - New `lofty profiles leftovers` lists the vault entries no profile has, and
