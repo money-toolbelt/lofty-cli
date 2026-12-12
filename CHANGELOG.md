@@ -4,7 +4,7 @@ All notable changes to `lofty-cli` are documented here, from 0.2.0 on. Newest fi
 project follows [SemVer](https://semver.org/); until 1.0, minors carry the breaking-change
 signal.
 
-## 0.3.0 — unreleased
+## 0.3.0 — 2026-12-12
 
 - **Breaking: `--profile <NAME>` is required on every command that touches an account.**
   `lofty` is profile-based (one Lofty account per profile); there is no default profile, not
