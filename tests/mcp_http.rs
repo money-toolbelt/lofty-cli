@@ -67,6 +67,7 @@ impl Server {
             let port = free_port();
             let mut child = lofty()
                 .args(["mcp", "--http", "--port", &port.to_string()])
+                .args(["--key-from-env", "LOFTY_API_KEY"])
                 .args(extra)
                 .env("LOFTY_MCP_TOKEN", TOKEN)
                 .stdin(Stdio::null())
@@ -210,6 +211,7 @@ fn it_will_not_start_without_a_port_or_a_usable_token() {
 
     let out = lofty()
         .args(["mcp", "--http", "--port", &free_port().to_string()])
+        .args(["--key-from-env", "LOFTY_API_KEY"])
         .env("LOFTY_MCP_TOKEN", "too-short")
         .output()
         .unwrap();

@@ -6,10 +6,14 @@
 //! so a tool cannot: it reaches Lofty only through [`Reads`], whose one method is a `GET`,
 //! over paths built here from fixed text and a checked property id.
 //!
-//! The key is read once per call, from `$LOFTY_API_KEY` (how the Claude Desktop extension
-//! passes it) and then the keychain, and is not held between calls, so a new one applies on
-//! the next. A rejected key's error names where that key came from, since `auth login` does
-//! not replace a variable. An API key does not rotate, so nothing here renews anything or
+//! A server serves one account, named where it is started: `lofty --profile <NAME> mcp`, or
+//! `lofty mcp --key-from-env LOFTY_API_KEY` (how the Claude Desktop extension passes the key
+//! its user typed in). Started with neither, or both, it refuses to start; no environment
+//! variable is read unless that flag names it. `--list-tools` and `--new-token` need neither. The
+//! API key is read once per call and not held between calls, so a new one applies on the next;
+//! the vault's own key is read once and kept, and a keychain read waits 30 s at most. A rejected
+//! key's error names where that key came from, since `auth login` does not replace a
+//! variable. An API key does not rotate, so nothing here renews anything or
 //! takes a lock.
 //!
 //! An answer Lofty did not give is an error and never a zero: a field of the wrong type
@@ -18,13 +22,15 @@
 
 use std::time::{Duration, Instant};
 
+use pk_cli_auth::vault::KEY_UNUSABLE;
+use pk_cli_config::profile;
 use pk_cli_config::ConfigStore;
 use pk_cli_core::{dates, CliError, Reason};
 use pk_cli_mcp::{
-    parse_args, ListArgs, Order, Page, PageRequest, PositionKey, PositionRequest, Server, ToolDef,
-    ToolError, ToolOutput, Toolset,
+    parse_args, ErrorKind, ListArgs, Order, Page, PageRequest, PositionKey, PositionRequest,
+    Server, ToolDef, ToolError, ToolOutput, Toolset,
 };
-use pk_cli_secrets::{CredentialStore, Secret};
+use pk_cli_secrets::Secret;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -33,7 +39,8 @@ use crate::client::LoftyClient;
 use crate::commands::book::{self, BookSide};
 use crate::commands::orders::is_open;
 use crate::commands::portfolio::RentStatus;
-use crate::config::{Config, KEYCHAIN_ACCOUNT};
+use crate::config::Config;
+use crate::profile::{Keys, ENTRY_UNREADABLE};
 
 pub const ACCOUNT_TOOL: &str = "lofty_account";
 pub const ORDERS_TOOL: &str = "lofty_orders";
@@ -42,14 +49,18 @@ pub const PROPERTY_TOOL: &str = "lofty_property";
 
 /// How a person gives this CLI a key. `auth login` refuses to replace a stored one
 /// without `--overwrite`, and `--overwrite` is harmless when there is none.
-const SIGN_IN: &str = "lofty auth login --overwrite";
+fn sign_in(profile: &str) -> String {
+    format!("{} --profile {profile} auth login --overwrite", crate::BIN)
+}
 
-/// The environment variable the Claude Desktop extension passes its key in.
+/// The environment variable the Claude Desktop extension passes its key in, named by its
+/// `--key-from-env`. Never read unless a server is started with that flag.
 pub const KEY_VAR: &str = "LOFTY_API_KEY";
-/// What to do about a key from [`KEY_VAR`], where `auth login` would not help: it writes the
-/// keychain, which the variable wins over, and the extension's own `lofty` is not on PATH.
+/// What to do about a key from [`KEY_VAR`], where `auth login` would not help: it stores a
+/// profile's key, which the server does not read, and the extension's own `lofty` is not on PATH.
 const CORRECT_THE_PASSED_KEY: &str = "Ask the user to correct the API key in the Claude Desktop \
-     extension's settings, or in $LOFTY_API_KEY where the server is started, then call again";
+     extension's settings, or in the variable --key-from-env names (such as $LOFTY_API_KEY) \
+     where the server is started, then call again";
 
 /// The most trades Lofty is asked for. It says nothing when it has more.
 const TRADES_ASKED: usize = 200;
@@ -73,18 +84,119 @@ impl Reads for LoftyClient {
 pub trait Source {
     type Api: Reads;
     fn open(&self) -> Result<Self::Api, CliError>;
-    /// Whether a call's key comes from [`KEY_VAR`] and not the keychain.
-    fn key_is_passed_in(&self) -> bool;
+    /// Whose key a call uses, for what a failure tells the user to do.
+    fn account(&self) -> &Account;
+}
+
+/// The account a server serves, fixed when it starts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Account {
+    /// `--profile <NAME>`: the profile's stored key.
+    Profile(String),
+    /// `--key-from-env <VAR>`: the key in that environment variable.
+    Env(String),
+    /// None: `--list-tools` and `--new-token`, which call no tool.
+    Unneeded,
+}
+
+impl Account {
+    /// The account `lofty mcp` serves, from its flags: exactly one of `--profile` and
+    /// `--key-from-env` when it will call tools, refused (exit 2) otherwise. No variable is
+    /// read to pick one: a set `$LOFTY_API_KEY` without the flag is only named in the error.
+    pub fn at_start(
+        profile: Option<&str>,
+        key_from_env: Option<&str>,
+        calls_tools: bool,
+        profiles: impl FnOnce() -> Result<pk_cli_config::profile::Profiles, CliError>,
+        key_var_set: bool,
+    ) -> Result<Self, CliError> {
+        let bin = crate::BIN;
+        if !calls_tools {
+            return Ok(Account::Unneeded);
+        }
+        let both_forms = format!(
+            "start it as `{bin} --profile <NAME> mcp`, or, for a key passed in the \
+             environment, `{bin} mcp --key-from-env {KEY_VAR}`"
+        );
+        let listed = |configured: pk_cli_config::profile::Profiles| {
+            let names: Vec<String> = configured.names().map(|n| n.to_string()).collect();
+            if names.is_empty() {
+                format!(
+                    "no profile is configured (`{bin} profiles add <NAME>`, or `{bin} profiles \
+                     adopt <NAME>` to keep a sign-in from before profiles)"
+                )
+            } else {
+                format!("profiles: {}", names.join(", "))
+            }
+        };
+        match (profile, key_from_env) {
+            (Some(_), Some(_)) => Err(CliError::Usage(format!(
+                "pass --profile or --key-from-env to `{bin} mcp`, not both: each names an \
+                 account; {}",
+                listed(profiles()?)
+            ))
+            .with_remedy(both_forms)),
+            (Some(name), None) => {
+                let name = profile::require(Some(name), &profiles()?, bin)?;
+                Ok(Account::Profile(name.to_string()))
+            }
+            (None, Some(var)) if is_variable_name(var.trim()) => {
+                Ok(Account::Env(var.trim().into()))
+            }
+            // Never repeated: it may be the key itself, from a shell or a client's config
+            // that put the variable's value where its name belongs.
+            (None, Some(_)) => Err(CliError::Usage(format!(
+                "--key-from-env takes the name of an environment variable, such as {KEY_VAR}, \
+                 and never the key itself; what it was given is not such a name"
+            ))
+            .with_remedy(both_forms)),
+            (None, None) => {
+                let listed = listed(profiles()?);
+                let ignored = if key_var_set {
+                    format!("; ${KEY_VAR} is set but is not read unless named with --key-from-env")
+                } else {
+                    String::new()
+                };
+                Err(CliError::Usage(format!(
+                    "`{bin} mcp` serves one account and none was named; {listed}{ignored}"
+                ))
+                .with_remedy(both_forms))
+            }
+        }
+    }
+}
+
+/// Whether `s` can be a variable's name. A Lofty key is made of the same characters, so
+/// anything that starts like one is refused too, whole or cut short.
+fn is_variable_name(s: &str) -> bool {
+    let lower = s.to_ascii_lowercase();
+    !s.is_empty()
+        && !s.starts_with(|c: char| c.is_ascii_digit())
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !["lofty_live_", "lofty_test_"]
+            .iter()
+            .any(|prefix| lower.starts_with(prefix))
 }
 
 pub struct LiveSource {
     store: ConfigStore,
-    creds: CredentialStore,
+    account: Account,
+    /// One for the server's whole run, so the vault's key is read from the keychain once.
+    /// `None` for an account that is not a profile, which reads no key store.
+    keys: Option<Keys>,
 }
 
 impl LiveSource {
-    pub fn new(store: ConfigStore, creds: CredentialStore) -> Self {
-        Self { store, creds }
+    pub fn new(store: ConfigStore, account: Account) -> Result<Self, CliError> {
+        let keys = match account {
+            Account::Profile(_) => Some(Keys::for_server()?),
+            Account::Env(_) | Account::Unneeded => None,
+        };
+        Ok(Self {
+            store,
+            account,
+            keys,
+        })
     }
 }
 
@@ -93,46 +205,82 @@ impl Source for LiveSource {
 
     fn open(&self) -> Result<LoftyClient, CliError> {
         let cfg: Config = self.store.load()?;
-        let key = api_key(std::env::var(KEY_VAR).ok(), || {
-            self.creds.get(KEYCHAIN_ACCOUNT)
-        })?;
+        let key = api_key(
+            &self.account,
+            |var| std::env::var(var).ok(),
+            |name| {
+                let name = profile::require(Some(name), &cfg.profiles, crate::BIN)?;
+                let keys = self.keys.as_ref().expect("a profile's server has its keys");
+                keys.get(&crate::profile::slot(&cfg, &name))
+            },
+        )?;
         LoftyClient::with_key(&cfg, key.expose())
     }
 
-    fn key_is_passed_in(&self) -> bool {
-        passed_in(std::env::var(KEY_VAR).ok()).is_some()
+    fn account(&self) -> &Account {
+        &self.account
     }
 }
 
-/// An empty variable is an unset one.
-fn passed_in(from_env: Option<String>) -> Option<String> {
-    from_env.filter(|k| !k.trim().is_empty())
-}
-
-/// The key a call uses. A malformed variable is refused here, without repeating it, rather
-/// than sent to Lofty.
+/// The key a call uses: the profile's stored key, or the one in the variable the server was
+/// told to read. A malformed or empty variable is refused here, repeating neither its value
+/// nor what --key-from-env was given, rather than sent to Lofty: this text reaches a model.
 fn api_key(
-    from_env: Option<String>,
-    stored: impl FnOnce() -> Result<Option<Secret>, CliError>,
+    account: &Account,
+    env: impl FnOnce(&str) -> Option<String>,
+    stored: impl FnOnce(&str) -> Result<Option<Secret>, CliError>,
 ) -> Result<Secret, CliError> {
-    match passed_in(from_env) {
-        Some(key) if crate::looks_like_key(key.trim()) => Ok(Secret::new(key.trim())),
-        Some(_) => Err(CliError::Auth(format!(
-            "${KEY_VAR} is not a Lofty API key (expected lofty_live_… or lofty_test_…)"
-        ))),
-        None => stored()?.ok_or_else(|| CliError::Auth("no API key is stored".into())),
+    match account {
+        Account::Profile(name) => stored(name)?
+            .ok_or_else(|| CliError::Auth(format!("profile `{name}` has no API key stored"))),
+        Account::Env(var) => match env(var).filter(|k| !k.trim().is_empty()) {
+            Some(key) if crate::looks_like_key(key.trim()) => Ok(Secret::new(key.trim())),
+            Some(_) => Err(CliError::Auth(
+                "the variable --key-from-env names does not hold a Lofty API key (expected \
+                 lofty_live_… or lofty_test_…)"
+                    .into(),
+            )),
+            None => Err(CliError::Auth(
+                "the variable --key-from-env names is unset or empty".into(),
+            )),
+        },
+        Account::Unneeded => Err(CliError::Usage(
+            "this server was started without an account".into(),
+        )),
     }
 }
 
 /// A provider failure as a tool error, with the fix that one has.
-fn tool_err(e: CliError, key_is_passed_in: bool) -> ToolError {
+fn tool_err(e: CliError, account: &Account) -> ToolError {
+    let profile = match account {
+        Account::Profile(name) => Some(name.as_str()),
+        Account::Env(_) | Account::Unneeded => None,
+    };
+    let key_is_passed_in = matches!(account, Account::Env(_));
     match e.reason() {
+        // The vault, whose errors carry this CLI's own commands (`Keys::own_remedy`).
+        Some(KEY_UNUSABLE | ENTRY_UNREADABLE) => {
+            return ToolError::other(e.message()).with_fix(format!(
+                "Ask the user to repair it in a terminal, then call again: {}",
+                e.remedy().unwrap_or_default()
+            ));
+        }
+        // A dialog nobody has answered: the key is there, so no new sign-in.
+        Some(Reason::CredentialUnreadable) => {
+            return ToolError::auth(e.message()).with_fix(
+                "Ask the user to answer the keychain dialog for `lofty` on their computer with \
+                 Always Allow, then call again. A new sign-in is not needed",
+            );
+        }
         // Lofty's trap (docs/api.md): a wrong key, and a path or id that does not exist,
         // can both answer 403.
         Some(Reason::Forbidden) => {
             return ToolError::auth(format!(
-                "Lofty refused this read, {}, which can mean a wrong key or an id that does not \
+                "Lofty refused this read{}, {}, which can mean a wrong key or an id that does not \
                  exist",
+                profile
+                    .map(|p| format!(" for profile `{p}`"))
+                    .unwrap_or_default(),
                 e.message()
             ))
             .with_fix(if key_is_passed_in {
@@ -141,9 +289,11 @@ fn tool_err(e: CliError, key_is_passed_in: bool) -> ToolError {
                      {CORRECT_THE_PASSED_KEY}"
                 )
             } else {
-                "Check any property_id against lofty_account or lofty.ai. If it is right, ask \
-                 the user to run `lofty auth login --overwrite` in a terminal, then call again"
-                    .to_string()
+                format!(
+                    "Check any property_id against lofty_account or lofty.ai. If it is right, \
+                     ask the user to run `{}` in a terminal, then call again",
+                    sign_in(profile.unwrap_or("<NAME>"))
+                )
             });
         }
         Some(Reason::BadRequest) => {
@@ -155,6 +305,11 @@ fn tool_err(e: CliError, key_is_passed_in: bool) -> ToolError {
         CliError::Auth(m) if key_is_passed_in => {
             ToolError::auth(m).with_fix(CORRECT_THE_PASSED_KEY)
         }
+        // The command that fixes it is the server's `sign_in_command`, naming the profile too.
+        CliError::Auth(m) => ToolError::auth(match profile {
+            Some(p) if !m.contains(&format!("`{p}`")) => format!("profile `{p}`: {m}"),
+            _ => m,
+        }),
         CliError::NotFound(m) => ToolError::not_found(format!("Lofty has no such record: {m}"))
             .with_fix("Check property_id against lofty_account or lofty.ai, then call again"),
         // A person's answer to a prompt, or a keyring that is not running: not a bad key.
@@ -166,7 +321,18 @@ fn tool_err(e: CliError, key_is_passed_in: bool) -> ToolError {
                 "Ask the user to unlock or start their desktop keyring, then call the tool \
                      again"
             }),
-        other => other.into(),
+        other => {
+            let failed: ToolError = other.into();
+            match profile {
+                // The shared text names `auth status` without the profile it needs.
+                Some(p) if failed.kind() == ErrorKind::Other => failed.with_fix(format!(
+                    "If it persists, ask the user to check `{bin} --profile {p} auth status` \
+                     and `{bin} --version` in a terminal",
+                    bin = crate::BIN
+                )),
+                _ => failed,
+            }
+        }
     }
 }
 
@@ -551,20 +717,30 @@ impl<S: Source> LoftyTools<S> {
     }
 
     fn err(&self, e: CliError) -> ToolError {
-        tool_err(e, self.source.key_is_passed_in())
+        tool_err(e, self.source.account())
     }
 }
 
 impl<S: Source> Toolset for LoftyTools<S> {
     fn server(&self) -> Server {
-        Server::new("lofty", env!("CARGO_PKG_VERSION"), "Lofty", "lofty")
-            .sign_in_command(SIGN_IN)
-            .instructions(
-                "These tools are read-only: none can place or cancel an order or swap, whatever \
+        let server = Server::new("lofty", env!("CARGO_PKG_VERSION"), "Lofty", "lofty");
+        let server = match self.source.account() {
+            Account::Profile(name) => server.sign_in_command(sign_in(name)),
+            // Nothing here is signed in with a command: the key is set where the server is.
+            Account::Env(_) => server.hosted(
+                "through the open-source `lofty` command-line tool; credentials stay on the \
+                 user's machine",
+                "ask the user to correct the API key in the Claude Desktop extension's settings, \
+                 or in the variable --key-from-env names where the server is started",
+            ),
+            Account::Unneeded => server.sign_in_command(sign_in("<NAME>")),
+        };
+        server.instructions(
+            "These tools are read-only: none can place or cancel an order or swap, whatever \
                  the API key allows. Money is USD as decimal strings; token counts and percents \
                  are numbers; dates are UTC. Each page reads Lofty again, at 300 reads a minute \
                  per key.",
-            )
+        )
     }
 
     fn tools(&self) -> Vec<ToolDef> {

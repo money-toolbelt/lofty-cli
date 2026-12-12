@@ -27,13 +27,24 @@ type Answer = Result<Value, fn() -> CliError>;
 /// A path and its query.
 type Request = (String, Vec<(String, String)>);
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct Fake {
     answers: Rc<RefCell<HashMap<String, Answer>>>,
     /// What a listing lookup answers with, for any id not in `answers`.
     any_listing: Rc<RefCell<Option<Answer>>>,
     requests: Rc<RefCell<Vec<Request>>>,
-    key_is_passed_in: bool,
+    account: Account,
+}
+
+impl Default for Fake {
+    fn default() -> Self {
+        Fake {
+            answers: Rc::default(),
+            any_listing: Rc::default(),
+            requests: Rc::default(),
+            account: Account::Profile("home".into()),
+        }
+    }
 }
 
 impl Fake {
@@ -98,8 +109,8 @@ impl Source for Fake {
     fn open(&self) -> Result<Fake, CliError> {
         Ok(self.clone())
     }
-    fn key_is_passed_in(&self) -> bool {
-        self.key_is_passed_in
+    fn account(&self) -> &Account {
+        &self.account
     }
 }
 
@@ -194,8 +205,8 @@ fn listing_the_tools_opens_nothing() {
         fn open(&self) -> Result<Fake, CliError> {
             panic!("listing the tools must not read the config or the key");
         }
-        fn key_is_passed_in(&self) -> bool {
-            panic!("listing the tools asked where the key comes from")
+        fn account(&self) -> &Account {
+            &Account::Unneeded
         }
     }
     let tools = LoftyTools::new(Refuses);
@@ -760,27 +771,87 @@ fn failing_with(e: fn() -> CliError) -> String {
 
 #[test]
 fn a_missing_or_rejected_key_names_the_one_command_that_fixes_it() {
-    let no_key: fn() -> CliError = || api_key(None, || Ok(None)).err().unwrap();
+    let no_key: fn() -> CliError = || {
+        api_key(&Account::Profile("home".into()), |_| None, |_| Ok(None))
+            .err()
+            .unwrap()
+    };
     let rejected: fn() -> CliError =
         || CliError::Auth("invalid or revoked API key (unauthorized): no".into());
     for e in [no_key, rejected] {
         let says = failing_with(e);
         assert!(says.starts_with("auth:"), "{says}");
         assert_eq!(
-            says.matches("`lofty auth login --overwrite`").count(),
+            says.matches("`lofty --profile home auth login --overwrite`")
+                .count(),
             1,
             "{says}"
         );
+        assert!(
+            says.split("Ask the user")
+                .next()
+                .unwrap()
+                .contains("profile `home`"),
+            "{says}"
+        );
+        assert!(!says.contains("<NAME>"), "{says}");
     }
 }
 
-/// `auth login` writes the keychain, which the variable wins over, and the extension's
+/// Every account's instructions say how its own key is fixed, and only that.
+#[test]
+fn the_instructions_name_the_accounts_own_fix() {
+    let for_account = |account| {
+        pk_cli_mcp::instructions(&LoftyTools::new(Fake {
+            account,
+            ..Fake::default()
+        }))
+    };
+    let of_profile = for_account(Account::Profile("home".into()));
+    assert!(
+        of_profile.contains("`lofty --profile home auth login --overwrite`"),
+        "{of_profile}"
+    );
+    let of_variable = for_account(Account::Env(KEY_VAR.into()));
+    assert!(
+        of_variable.contains("extension's settings"),
+        "{of_variable}"
+    );
+    assert!(!of_variable.contains("auth login"), "{of_variable}");
+}
+
+#[test]
+fn a_damaged_vault_and_an_open_dialog_name_their_own_fix() {
+    let says = failing_with(|| {
+        CliError::Other("the vault entry does not decrypt".into())
+            .because(ENTRY_UNREADABLE)
+            .with_remedy("replace it with `lofty --profile home auth login --overwrite`")
+    });
+    assert!(
+        says.contains("`lofty --profile home auth login --overwrite`"),
+        "{says}"
+    );
+    let says = failing_with(|| {
+        CliError::Auth("the keychain has not yet answered".into())
+            .because(Reason::CredentialUnreadable)
+            .with_remedy("answer it")
+    });
+    assert!(says.contains("Always Allow"), "{says}");
+    assert!(!says.contains("auth login"), "{says}");
+    let says = failing_with(|| CliError::Other("a file could not be read".into()));
+    assert!(
+        says.contains("`lofty --profile home auth status`"),
+        "{says}"
+    );
+}
+
+/// `auth login` stores a profile's key, which this server does not read, and the extension's
 /// bundled `lofty` is not on PATH.
 #[test]
 fn a_key_passed_in_is_corrected_where_it_is_set() {
     let passed_in = |e: fn() -> CliError| {
         let fake = Fake {
-            key_is_passed_in: true,
+            account: Account::Env(KEY_VAR.into()),
             ..Fake::default()
         }
         .failing(&format!("/public/v1/properties/{PROP}"), e);
@@ -836,25 +907,156 @@ fn dummy_key() -> String {
     format!("lofty_test_{}", "a".repeat(32))
 }
 
+fn no_read(_: &str) -> Result<Option<Secret>, CliError> {
+    panic!("the keychain was read")
+}
+
+fn no_env(_: &str) -> Option<String> {
+    panic!("an environment variable was read")
+}
+
 #[test]
-fn the_environment_wins_and_the_keychain_is_not_read() {
-    let key = api_key(Some(dummy_key()), || panic!("the keychain was read")).unwrap();
+fn the_named_variable_is_used_and_the_keychain_is_not_read() {
+    let key = api_key(
+        &Account::Env(KEY_VAR.into()),
+        |var| {
+            assert_eq!(var, KEY_VAR);
+            Some(dummy_key())
+        },
+        no_read,
+    )
+    .unwrap();
     assert_eq!(key.expose(), dummy_key());
 }
 
 #[test]
-fn an_empty_variable_falls_through_to_the_keychain() {
-    let key = api_key(Some("  ".into()), || Ok(Some(Secret::new(dummy_key())))).unwrap();
+fn the_profiles_key_is_read_and_no_variable_is() {
+    let key = api_key(&Account::Profile("home".into()), no_env, |name| {
+        assert_eq!(name, "home");
+        Ok(Some(Secret::new(dummy_key())))
+    })
+    .unwrap();
     assert_eq!(key.expose(), dummy_key());
+}
+
+#[test]
+fn an_empty_named_variable_is_an_auth_error() {
+    let e = api_key(
+        &Account::Env(KEY_VAR.into()),
+        |_| Some("  ".into()),
+        no_read,
+    )
+    .err()
+    .unwrap();
+    assert_eq!(e.exit_code(), 3);
+    assert!(e.to_string().contains("--key-from-env"), "{e}");
+}
+
+fn two_profiles() -> Result<pk_cli_config::profile::Profiles, CliError> {
+    let mut p = pk_cli_config::profile::Profiles::new();
+    for n in ["home", "work"] {
+        p.add(pk_cli_config::profile::ProfileName::parse(n).unwrap());
+    }
+    Ok(p)
+}
+
+#[test]
+fn a_server_names_exactly_one_account_at_the_start() {
+    assert_eq!(
+        Account::at_start(Some("home"), None, true, two_profiles, true).unwrap(),
+        Account::Profile("home".into())
+    );
+    assert_eq!(
+        Account::at_start(None, Some(KEY_VAR), true, two_profiles, true).unwrap(),
+        Account::Env(KEY_VAR.into())
+    );
+    // Both: refused, with the same choices as neither.
+    let e = Account::at_start(Some("home"), Some(KEY_VAR), true, two_profiles, false).unwrap_err();
+    assert_eq!(e.exit_code(), 2);
+    for part in [
+        "not both",
+        "home, work",
+        "--profile <NAME> mcp",
+        "--key-from-env LOFTY_API_KEY",
+    ] {
+        assert!(e.to_string().contains(part), "{e}");
+    }
+    // An unknown profile: refused.
+    let e = Account::at_start(Some("nobody"), None, true, two_profiles, false).unwrap_err();
+    assert_eq!(e.exit_code(), 2);
+    // Listing the tools or making a token names none, and reads no config.
+    assert_eq!(
+        Account::at_start(None, None, false, || panic!("config read"), true).unwrap(),
+        Account::Unneeded
+    );
+}
+
+#[test]
+fn neither_is_refused_naming_the_profiles_both_forms_and_an_ignored_variable() {
+    let e = Account::at_start(None, None, true, two_profiles, true).unwrap_err();
+    assert_eq!(e.exit_code(), 2);
+    let m = format!("{e} {}", e.remedy().unwrap_or_default());
+    assert!(m.contains("home, work"), "{m}");
+    assert!(m.contains("--profile <NAME> mcp"), "{m}");
+    assert!(m.contains("--key-from-env LOFTY_API_KEY"), "{m}");
+    assert!(m.contains("is set but is not read"), "{m}");
+    let e = Account::at_start(None, None, true, two_profiles, false).unwrap_err();
+    assert!(!e.to_string().contains("is set"), "{e}");
+}
+
+/// `--key-from-env "$LOFTY_API_KEY"`: the key where its variable's name belongs.
+#[test]
+fn a_key_given_as_the_variables_name_is_refused_and_not_repeated() {
+    let long = "a".repeat(32);
+    for given in [
+        dummy_key(),
+        format!("lofty_live_{long}"),
+        format!(" LOFTY_TEST_{long} "),
+        "lofty_live_short".into(),
+        "$LOFTY_API_KEY".into(),
+        "${LOFTY_API_KEY}".into(),
+        "LOFTY_API_KEY=x".into(),
+        "9LIVES".into(),
+        "  ".into(),
+    ] {
+        for profile in [None, Some("home")] {
+            let e =
+                Account::at_start(profile, Some(&given), true, two_profiles, false).unwrap_err();
+            assert_eq!(e.exit_code(), 2);
+            if !given.trim().is_empty() && !given.contains("LOFTY_API_KEY") {
+                assert!(
+                    !format!("{e} {}", e.to_json()).contains(given.trim()),
+                    "{e}"
+                );
+            }
+        }
+    }
+    for name in ["LOFTY_API_KEY", "MY_KEY", "_k2"] {
+        assert_eq!(
+            Account::at_start(None, Some(name), true, two_profiles, false).unwrap(),
+            Account::Env(name.into())
+        );
+    }
+    // Nor does a call repeat what the flag was given, whatever got past the start.
+    for value in [None, Some("not-a-key-value".to_string())] {
+        let e = api_key(&Account::Env(dummy_key()), |_| value, no_read)
+            .err()
+            .unwrap();
+        assert!(!e.to_string().contains(&dummy_key()), "{e}");
+    }
 }
 
 #[test]
 fn a_malformed_variable_is_refused_without_repeating_it() {
-    let e = api_key(Some("not-a-key-value".into()), || panic!("read"))
-        .err()
-        .unwrap();
+    let e = api_key(
+        &Account::Env(KEY_VAR.into()),
+        |_| Some("not-a-key-value".into()),
+        no_read,
+    )
+    .err()
+    .unwrap();
     let m = e.to_string();
-    assert!(m.contains(KEY_VAR), "{m}");
+    assert!(m.contains("--key-from-env"), "{m}");
     assert!(!m.contains("not-a-key-value"), "{m}");
 }
 

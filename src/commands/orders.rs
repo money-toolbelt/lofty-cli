@@ -240,8 +240,7 @@ pub fn run(ctx: &Ctx, cmd: &Cmd) -> Result<(), CliError> {
 /// The single owner of the rule: always the `all=true` list, filtered here to
 /// `status == active` (and to the property). The cheaper `?propertyId=` query
 /// reports a partially filled order's ORIGINAL quantity, while `all=true` (and
-/// the single-order GET) report what remains — raw-verified 2026-07-29, same
-/// orderId: 3 vs 2 vs 2. Sizing, covering, or attributing book quantity off the
+/// the single-order GET) report what remains. Sizing, covering, or attributing book quantity off the
 /// stale figure works from a position that no longer exists.
 pub fn open_orders(
     client: &crate::client::LoftyClient,
@@ -275,8 +274,8 @@ fn retain_property(payload: &mut Value, property_id: &str) {
 }
 
 /// Everything known about what a token is currently worth, gathered from BOTH
-/// price sources because they disagree — an orderbook read of $50 against a real
-/// bid of $71.09 is what priced a sell 20% under the market.
+/// price sources because they disagree — an orderbook read of $42 against a trades
+/// feed bid of $60 prices a sell at $48, 20% under the market.
 #[derive(Debug, Default, Clone, PartialEq)]
 struct MarketView {
     book_bid: Option<f64>,
@@ -599,28 +598,28 @@ mod tests {
     }
 
     #[test]
-    fn refuses_the_sell_that_actually_lost_money() {
-        // The real incident: the ORDERBOOK reported a $50 best bid while the trades
-        // feed reported $71.09 and the last print was $67.50. Trusting the orderbook
-        // priced a sell at $57.12, which crossed and filled instantly.
-        let b = book(vec![50.0, 45.0], vec![]);
-        let t = feed(71.09, 71.43, vec![(67.50, 1_785_500_000_000)]);
+    fn refuses_a_sell_priced_from_the_stale_orderbook() {
+        // The ORDERBOOK reports a $42 best bid while the trades feed reports $60 and the
+        // last print was $57. Trusting the orderbook prices a sell at $48, which crosses
+        // and fills instantly. Made-up figures.
+        let b = book(vec![42.0, 38.0], vec![]);
+        let t = feed(60.0, 60.4, vec![(57.0, 1_785_500_000_000)]);
         let m = market_view(Some(&b), Some(&t));
-        let why = m.objection("sell", 57.12).expect("must object");
+        let why = m.objection("sell", 48.0).expect("must object");
         assert!(why.contains("BELOW the best bid"), "{why}");
         // It must quote the REAL bid, not the stale orderbook one.
-        assert!(why.contains("71.09"), "{why}");
+        assert!(why.contains("60.00"), "{why}");
     }
 
     #[test]
     fn the_higher_of_the_two_disagreeing_sources_wins_for_a_sell() {
         // Being generous about what the market would pay makes the check strict on
         // us — the whole failure was believing the pessimistic source.
-        let b = book(vec![50.0], vec![]);
-        let t = feed(71.09, 71.43, vec![(67.50, 1)]);
+        let b = book(vec![42.0], vec![]);
+        let t = feed(60.0, 60.4, vec![(57.0, 1)]);
         let m = market_view(Some(&b), Some(&t));
-        assert_eq!(m.sell_reference(), Some(71.09));
-        assert_eq!(m.book_bid, Some(50.0));
+        assert_eq!(m.sell_reference(), Some(60.0));
+        assert_eq!(m.book_bid, Some(42.0));
     }
 
     #[test]
@@ -680,10 +679,10 @@ mod tests {
 
     #[test]
     fn describe_shows_the_disagreement_rather_than_hiding_it() {
-        let b = book(vec![50.0], vec![]);
-        let t = feed(71.09, 71.43, vec![(67.50, 1)]);
+        let b = book(vec![42.0], vec![]);
+        let t = feed(60.0, 60.4, vec![(57.0, 1)]);
         let d = market_view(Some(&b), Some(&t)).describe();
-        assert!(d.contains("50.00") && d.contains("71.09"), "{d}");
+        assert!(d.contains("42.00") && d.contains("60.00"), "{d}");
     }
 
     fn lp_programs() -> Value {
@@ -730,31 +729,29 @@ mod tests {
 
     #[test]
     fn describe_surfaces_the_recent_window_not_just_the_last_print() {
-        // The live case that motivated this: two healthy quotes vetoed by a single
-        // stale outlier. The last print was $59.26 while the recent median was
-        // ~$61, and nothing in the output said so — so the operator could not tell
-        // an outlier from a genuine repricing.
-        let b = book(vec![63.55], vec![65.00]);
+        // A single stale outlier must not pass for a repricing: with made-up figures, the
+        // last print is $50 while the recent median is $60, and the output says both.
+        let b = book(vec![61.0], vec![63.0]);
         let t = feed(
-            63.66,
-            63.99,
+            61.0,
+            62.0,
             vec![
-                (59.26, 9_000),
-                (61.02, 8_000),
-                (60.92, 7_000),
-                (63.20, 6_000),
-                (61.02, 5_000),
+                (50.0, 9_000),
+                (60.0, 8_000),
+                (59.0, 7_000),
+                (64.0, 6_000),
+                (60.0, 5_000),
             ],
         );
         let d = market_view(Some(&b), Some(&t)).describe();
         assert!(d.contains("median"), "{d}");
         assert!(
-            d.contains("$61.02"),
+            d.contains("$60.00"),
             "median of the window should show: {d}"
         );
         assert!(d.contains("range"), "{d}");
         assert!(
-            d.contains("$59.26") && d.contains("$63.20"),
+            d.contains("$50.00") && d.contains("$64.00"),
             "range ends: {d}"
         );
     }

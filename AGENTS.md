@@ -8,7 +8,7 @@ Guidance for AI coding agents (and humans) working in this repo. Tool-agnostic;
 `lofty` — a Rust CLI for the [Lofty](https://www.lofty.ai) fractional
 real-estate marketplace API. A thin, Lofty-specific layer over the shared
 [`cli-common`](https://github.com/piekstra/cli-common) `pk-cli-*` crates (auth,
-http, config, secrets, self-update, mcp), pinned to tag **v0.29.0**. This repo owns only
+http, config, secrets, self-update, mcp), pinned to tag **v0.51.0**. This repo owns only
 the Lofty commands and their DTOs.
 
 ## Build, test, lint
@@ -17,7 +17,7 @@ the Lofty commands and their DTOs.
 make verify     # fmt-check + clippy -D warnings + tests + smoke — the CI gate
 make test       # unit + integration
 make build      # debug build
-cargo run -- rewards programs
+cargo run -- --profile <NAME> rewards programs
 ```
 
 Run `make verify` before considering a change done — it's exactly what CI runs.
@@ -54,8 +54,17 @@ Run `make verify` before considering a change done — it's exactly what CI runs
   fields go through the checked readers there, so a wrong type is an error, never a zero.
 - `src/client.rs` — HTTP against the SDK surface (`/public/v1`) and the internal
   website API (`--internal`, `/prod`).
-- `src/config.rs` — non-secret config; the API key is never in it. It is in the keychain,
-  and `lofty mcp` reads `$LOFTY_API_KEY` first, which is how the `.mcpb` passes its key.
+- `src/config.rs` — non-secret config, including the `profiles`; the API key is never in it.
+- `src/profile.rs` — profiles (cli-common `DESIGN.md` §2.5): where a profile's key lives
+  (vault entry `<profile>/api-key`, or the pre-profiles keychain item `api-key` for the
+  profile that adopted it), per-profile settings (`username`), and the `profiles` command's
+  `ProfileHost`. **Every config write goes through `profile::update`** (cli-common's locked
+  `ConfigStore::update`, plus the copy of a config from before profiles), never `load` then `save`: do keychain,
+  network and prompt work first, then check again in the closure what it relied on. `lofty mcp` serves one account named at its start: `--profile <NAME>`,
+  or `--key-from-env <VAR>`, which is how the `.mcpb` passes its key. With neither or both
+  it does not start, and no environment variable is read unless that flag names it. A server
+  holds one `Keys::for_server` (bounded keychain reads), and never repeats what
+  `--key-from-env` was given: it may be a key.
 - `src/catalog.rs` — the observed endpoint inventory (a static harvest of the
   website bundle; never live-verified, and records no HTTP method).
 - `tests/` — offline contract/shape tests + `tests/fixtures/` (see its README);
@@ -72,14 +81,23 @@ Run `make verify` before considering a change done — it's exactly what CI runs
   (e.g. `"schema":"rewards-programs/v1"`). Human output → stdout as a table;
   diagnostics → stderr. Keep the human and JSON paths in sync. A breaking DTO
   change bumps the `/vN` suffix.
-- **Exit codes:** 0 ok · 2 usage · 3 auth · 4 not found · 5 upstream · 6
+- **`--profile <NAME>` is required** on every command that touches an account (every
+  Lofty API read needs a key): `main.rs`'s `needs_profile` lists them, and `require` runs
+  before any argument check that could reach the keychain or the network. No default, no
+  environment variable, a lone profile never picked. Profile-free: `--help`, `--version`,
+  `info`, `profiles`, `config path|show`, `config set|unset base_url`, `catalog`,
+  `api --internal`, `self-update`, `completions`, `mcp --list-tools|--new-token`.
+- **Exit codes:** 0 ok · 1 other failure, e.g. the profile was renamed or removed while the
+  command worked on its key · 2 usage · 3 auth · 4 not found · 5 upstream, or the
+  config or key lock stayed held · 6
   confirmation required. Validate args and confirm **before** touching the
   keychain or network (so `--help`/bad-args never prompt or hang).
 - **Read-only by default.** Mutations (`orders create/cancel`, `amm swap`)
   prompt for confirmation and require `--force` to run non-interactively (exit 6
   otherwise). Writes carry an automatic `Idempotency-Key`.
-- **Secrets** come from the OS keychain or stdin, or for `lofty mcp` alone a named
-  environment variable (`$LOFTY_API_KEY`, `$LOFTY_MCP_TOKEN`) — never argv, never logs,
+- **Secrets** come from the vault (its key in the OS keychain), the keychain or stdin, or for `lofty mcp` alone an environment
+  variable (the one `--key-from-env` names, and `$LOFTY_MCP_TOKEN` for `--http`'s bearer
+  token) — never argv, never logs,
   never a file in the repo.
 
 ## Safety & privacy (this ships to a public repo and trades real money)

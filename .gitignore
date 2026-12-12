@@ -8,7 +8,7 @@
 .idea/
 .vscode/
 
-# Credentials must never be committed — the API key lives only in the OS keychain
+# Credentials must never be committed — API keys live only in the CLI's vault and the OS keychain
 *.pem
 *.key
 secrets.*

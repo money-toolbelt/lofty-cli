@@ -2,31 +2,40 @@
 //!
 //! Conforms to piekstra-cli/1. The SDK surface (`/public/v1/*`) is the primary
 //! target; the internal platform API stays reachable via `api --internal`.
+//!
+//! Every command that touches an account takes the required global `--profile <NAME>`
+//! (cli-common DESIGN.md §2.5): there is no default profile. Commands that need no account
+//! run without it: `--help`, `--version`, `info`, `profiles`, `config path|show` and
+//! `config set|unset base_url`, `catalog`, `api --internal`, `self-update`, `completions`,
+//! and `mcp --list-tools|--new-token` (a running `mcp` takes `--profile`, or `--key-from-env <VAR>`).
 
 mod catalog;
 mod client;
 mod commands;
 mod config;
 mod mcp;
+mod profile;
 
 use clap::{CommandFactory, Parser, Subcommand};
 use clap_complete::Shell;
 use pk_cli_auth::{AuthStatus, LoginArgs, LogoutArgs, SetCredentialArgs};
+use pk_cli_config::profile::command::ProfilesCommand;
+use pk_cli_config::profile::{ProfileArg, ProfileName};
 use pk_cli_config::ConfigStore;
 use pk_cli_core::info::{AuthInfo, CliInfo};
 use pk_cli_core::transport::require_secure_url;
 use pk_cli_core::{output, CliError, CommonArgs};
-use pk_cli_secrets::CredentialStore;
 use pk_cli_selfupdate::{SelfUpdateArgs, Updater};
 
 use client::LoftyClient;
 use commands::{
     account, amm, api, catalog as catalog_cmd, orders, properties, quote, rewards, Ctx,
 };
-use config::{Config, KEYCHAIN_ACCOUNT};
+use config::Config;
 use mcp::{LiveSource, LoftyTools};
+use profile::Keys;
 
-const BIN: &str = "lofty";
+pub(crate) const BIN: &str = "lofty";
 const REPO: &str = "money-toolbelt/lofty-cli";
 
 /// Lofty marketplace from the command line — market data, order books,
@@ -37,15 +46,22 @@ struct Cli {
     #[command(flatten)]
     common: CommonArgs,
 
+    #[command(flatten)]
+    profile: ProfileArg,
+
     #[command(subcommand)]
     command: Command,
 }
 
 #[derive(Subcommand, Debug)]
 enum Command {
-    /// API-key management and session status.
+    /// API-key management and session status, for one --profile.
     #[command(subcommand)]
     Auth(AuthCmd),
+    /// The profiles (one Lofty account each) this CLI keeps: list, add, rename, remove,
+    /// adopt. Needs no --profile.
+    #[command(subcommand)]
+    Profiles(ProfilesCommand),
     /// Non-secret settings.
     #[command(subcommand)]
     Config(ConfigCmd),
@@ -67,17 +83,19 @@ enum Command {
     /// Safe primitives for moving a resting two-sided quote (dry run by default).
     #[command(subcommand)]
     Quote(quote::Cmd),
-    /// Raw API passthrough (SDK surface; --internal for the website API).
+    /// Raw API passthrough (SDK surface; --internal for the website API, which needs no
+    /// --profile).
     Api(api::Args),
-    /// The observed internal platform endpoint inventory.
+    /// The observed internal platform endpoint inventory. Needs no --profile.
     Catalog(catalog_cmd::Args),
     /// Serve four read-only tools to Claude over MCP: your account, orders and trades,
     /// and one property's market.
     ///
-    /// For Claude Code (`claude mcp add lofty -- lofty mcp`), Claude Desktop and any
-    /// MCP client. With --http, on 127.0.0.1 behind a bearer token, for your own
-    /// Cloudflare Worker (see README). No tool can place or cancel an order or swap.
-    Mcp(pk_cli_mcp::McpArgs),
+    /// For Claude Code (`claude mcp add lofty -- lofty --profile <NAME> mcp`), Claude
+    /// Desktop (`lofty mcp --key-from-env LOFTY_API_KEY`) and any MCP client. With --http, on
+    /// 127.0.0.1 behind a bearer token, for your own Cloudflare Worker (see README). No tool
+    /// can place or cancel an order or swap.
+    Mcp(McpCmd),
     /// Update to the latest release from GitHub.
     SelfUpdate(SelfUpdateArgs),
     /// Print a shell completion script.
@@ -86,16 +104,29 @@ enum Command {
     Info,
 }
 
+/// `lofty mcp`: the shared MCP flags, and the account it serves when it is not a profile.
+#[derive(clap::Args, Debug)]
+struct McpCmd {
+    #[command(flatten)]
+    mcp: pk_cli_mcp::McpArgs,
+
+    /// Serve the account of the API key in this environment variable instead of a
+    /// --profile, e.g. `--key-from-env LOFTY_API_KEY` (how the Claude Desktop extension
+    /// passes the key its user typed in). No variable is read unless named here.
+    #[arg(long, value_name = "VAR", conflicts_with_all = ["list_tools", "new_token"])]
+    key_from_env: Option<String>,
+}
+
 #[derive(Subcommand, Debug)]
 enum AuthCmd {
-    /// Store your Lofty API key in the OS keychain (verified live first).
+    /// Store the profile's Lofty API key (verified live first).
     Login(LoginArgs),
     /// Report credential state (auth-status/v1).
     Status,
-    /// Clear the session; --forget also removes the stored API key and the connector's
-    /// bearer token.
+    /// Clear the session; --forget also removes the profile's API key and username, and the
+    /// connector's bearer token when no other key is left.
     Logout(LogoutArgs),
-    /// Raw keychain write for rotation / headless setup.
+    /// Store a key without verifying it, for rotation / headless setup.
     SetCredential(SetCredentialArgs),
 }
 
@@ -105,7 +136,7 @@ enum ConfigCmd {
     Path,
     /// Show the effective configuration.
     Show,
-    /// Set a config key (base_url, username).
+    /// Set a config key: base_url (every profile), or username (the --profile's).
     Set { key: String, value: String },
     /// Remove a config key.
     Unset { key: String },
@@ -118,25 +149,73 @@ fn main() {
     }
 }
 
+/// Whether `command` acts on an account, and so needs `--profile` before it runs.
+fn needs_profile(command: &Command) -> bool {
+    match command {
+        Command::Auth(_)
+        | Command::Properties(_)
+        | Command::Orders(_)
+        | Command::Account(_)
+        | Command::Rewards(_)
+        | Command::Amm(_)
+        | Command::Quote(_) => true,
+        // `--internal` sends no credential.
+        Command::Api(args) => !args.internal,
+        Command::Config(ConfigCmd::Set { key, .. } | ConfigCmd::Unset { key }) => key == "username",
+        Command::Config(ConfigCmd::Path | ConfigCmd::Show)
+        | Command::Profiles(_)
+        | Command::Catalog(_)
+        | Command::Mcp(_)
+        | Command::SelfUpdate(_)
+        | Command::Completions { .. }
+        | Command::Info => false,
+    }
+}
+
 fn run(cli: &Cli) -> Result<(), CliError> {
     let store = ConfigStore::new(BIN);
-    let creds = CredentialStore::for_binary(BIN);
     // Before the config is read: listing the tools reads no file and no credential,
     // and a running server reads both on each call, so a later `auth login` or
     // `config set` applies and a malformed file is one tool's error, not no server.
-    if let Command::Mcp(args) = &cli.command {
-        return pk_cli_mcp::run(args, LoftyTools::new(LiveSource::new(store, creds)));
+    if let Command::Mcp(cmd) = &cli.command {
+        // The account is named at the start, so a server never comes up on a guess.
+        let account = mcp::Account::at_start(
+            cli.profile.profile.as_deref(),
+            cmd.key_from_env.as_deref(),
+            !(cmd.mcp.list_tools || cmd.mcp.new_token),
+            || Ok(store.load::<Config>()?.profiles),
+            std::env::var(mcp::KEY_VAR).is_ok_and(|v| !v.trim().is_empty()),
+        )?;
+        return pk_cli_mcp::run(&cmd.mcp, LoftyTools::new(LiveSource::new(store, account)?));
     }
     let cfg: Config = store.load()?;
+    // First, before any keychain or network work: an account command names its profile.
+    let profile = if needs_profile(&cli.command) {
+        Some(cli.profile.require(&cfg.profiles, BIN)?)
+    } else {
+        None
+    };
     let ctx = Ctx {
         common: &cli.common,
         cfg: &cfg,
-        creds: &creds,
+        profile: profile.as_ref(),
     };
 
     match &cli.command {
-        Command::Auth(cmd) => auth(cli, cmd, &store, &creds, &cfg),
-        Command::Config(cmd) => config_cmd(cli, cmd, &store),
+        Command::Auth(cmd) => {
+            let profile = profile.as_ref().expect("auth needs a profile");
+            auth(cli, cmd, &store, &cfg, profile)
+        }
+        Command::Profiles(cmd) => {
+            let keys = Keys::for_binary()?;
+            let host = profile::Host {
+                store: &store,
+                keys: &keys,
+                quiet: cli.common.quiet,
+            };
+            profile::run(cmd, &host, &cli.common)
+        }
+        Command::Config(cmd) => config_cmd(cli, cmd, &store, profile.as_ref()),
         Command::Properties(cmd) => properties::run(&ctx, cmd),
         Command::Orders(cmd) => orders::run(&ctx, cmd),
         Command::Account(cmd) => account::run(&ctx, cmd),
@@ -170,7 +249,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
                 AuthInfo {
                     required: true,
                     method: "password".into(),
-                    login_hint: Some(format!("{BIN} auth login")),
+                    login_hint: Some(format!("{BIN} --profile <NAME> auth login")),
                 },
                 &[
                     "properties",
@@ -194,15 +273,21 @@ fn auth(
     cli: &Cli,
     cmd: &AuthCmd,
     store: &ConfigStore,
-    creds: &CredentialStore,
     cfg: &Config,
+    profile: &ProfileName,
 ) -> Result<(), CliError> {
+    let keys = Keys::for_binary()?;
+    let slot = profile::slot(cfg, profile);
+    let already = || -> CliError {
+        CliError::Usage(format!(
+            "profile `{profile}` has an API key stored already; pass --overwrite to replace it"
+        ))
+    };
     match cmd {
         AuthCmd::Login(args) => {
-            if creds.get(KEYCHAIN_ACCOUNT)?.is_some() && !args.overwrite {
-                return Err(CliError::Usage(
-                    "an API key is already stored; pass --overwrite to replace it".into(),
-                ));
+            // Not read: one that does not decrypt is there all the same, and replaceable.
+            if !args.overwrite && keys.holds(&slot)? {
+                return Err(already());
             }
             if !args.no_verify {
                 // The key goes to this host, so refuse it before asking for the key.
@@ -227,44 +312,58 @@ fn auth(
                     eprintln!("key verified against /account/balance");
                 }
             }
-            creds.set(KEYCHAIN_ACCOUNT, &secret)?;
+            profile::store_key(store, &keys, profile, &slot, &secret)?;
             if !cli.common.quiet {
-                eprintln!("API key stored in the OS keychain ({})", creds.service());
+                eprintln!("API key stored for profile `{profile}`");
             }
             Ok(())
         }
         AuthCmd::Status => {
-            let stored = creds.get(KEYCHAIN_ACCOUNT)?.is_some();
+            let stored = keys.get(&slot)?.is_some();
             let mut status = AuthStatus::new(true, stored, pk_cli_auth::AuthMethod::Password);
-            status.username = cfg.username.clone();
+            status.username = profile::username(cfg, profile)?;
             status.credential_in_keychain = Some(stored);
             status.emit(cli.common.json);
             Ok(())
         }
         AuthCmd::Logout(args) => {
             if args.forget {
-                creds.delete(KEYCHAIN_ACCOUNT)?;
-                let token_removed = creds.delete(pk_cli_mcp::HTTP_TOKEN_ACCOUNT)?;
-                store.clear()?;
+                let done = profile::forget(store, &keys, profile)?;
                 if !cli.common.quiet {
-                    eprintln!("API key removed from the keychain; config cleared");
-                    eprintln!("{}", pk_cli_mcp::forget_note(BIN, token_removed));
+                    eprintln!(
+                        "API key and settings of profile `{profile}` {}; \
+                         `{BIN} profiles remove {profile}` removes the name too",
+                        if done.key_removed {
+                            "removed"
+                        } else {
+                            "cleared (no key was stored)"
+                        }
+                    );
+                    if done.kept_for.is_empty() {
+                        eprintln!("{}", pk_cli_mcp::forget_note(BIN, done.token_removed));
+                    } else {
+                        eprintln!(
+                            "the `{BIN} mcp --http` token was kept, since a key is left: {}. To revoke \
+                             the connector's access now, run `{BIN} mcp --new-token --overwrite` \
+                             and restart the server",
+                            done.kept_for.join(", ")
+                        );
+                    }
                 }
             } else if !cli.common.quiet {
-                eprintln!("nothing session-scoped to clear (API keys are stateless); use --forget to remove the stored key and the connector token");
+                eprintln!("nothing session-scoped to clear (API keys are stateless); use --forget to remove this profile's key (the connector token goes with the last key)");
             }
             Ok(())
         }
         AuthCmd::SetCredential(args) => {
-            if creds.get(KEYCHAIN_ACCOUNT)?.is_some() && !args.overwrite {
-                return Err(CliError::Usage(
-                    "an API key is already stored; pass --overwrite to replace it".into(),
-                ));
+            // Not read: one that does not decrypt is there all the same, and replaceable.
+            if !args.overwrite && keys.holds(&slot)? {
+                return Err(already());
             }
             let secret = args.source.read(None)?;
-            creds.set(KEYCHAIN_ACCOUNT, &secret)?;
+            profile::store_key(store, &keys, profile, &slot, &secret)?;
             if !cli.common.quiet {
-                eprintln!("API key stored");
+                eprintln!("API key stored for profile `{profile}`");
             }
             Ok(())
         }
@@ -278,7 +377,25 @@ pub(crate) fn looks_like_key(s: &str) -> bool {
     matches!(rest, Some(r) if r.len() >= 32 && r.chars().all(|c| c.is_ascii_alphanumeric()))
 }
 
-fn config_cmd(cli: &Cli, cmd: &ConfigCmd, store: &ConfigStore) -> Result<(), CliError> {
+fn config_cmd(
+    cli: &Cli,
+    cmd: &ConfigCmd,
+    store: &ConfigStore,
+    profile: Option<&ProfileName>,
+) -> Result<(), CliError> {
+    // `username` is the profile's own; dispatch has required --profile for it.
+    let set = |key: &str, value: Option<String>| {
+        profile::update(store, |cfg| match key {
+            "base_url" => {
+                cfg.base_url = value;
+                Ok(())
+            }
+            "username" => {
+                profile::set_username(cfg, profile.expect("username needs a profile"), value)
+            }
+            other => Err(unknown_key(other)),
+        })
+    };
     match cmd {
         ConfigCmd::Path => {
             println!("{}", store.path()?.display());
@@ -298,23 +415,9 @@ fn config_cmd(cli: &Cli, cmd: &ConfigCmd, store: &ConfigStore) -> Result<(), Cli
             if key == "base_url" {
                 require_secure_url(value)?;
             }
-            let mut cfg: Config = store.load()?;
-            match key.as_str() {
-                "base_url" => cfg.base_url = Some(value.clone()),
-                "username" => cfg.username = Some(value.clone()),
-                other => return Err(unknown_key(other)),
-            }
-            store.save(&cfg)
+            set(key, Some(value.clone()))
         }
-        ConfigCmd::Unset { key } => {
-            let mut cfg: Config = store.load()?;
-            match key.as_str() {
-                "base_url" => cfg.base_url = None,
-                "username" => cfg.username = None,
-                other => return Err(unknown_key(other)),
-            }
-            store.save(&cfg)
-        }
+        ConfigCmd::Unset { key } => set(key, None),
     }
 }
 

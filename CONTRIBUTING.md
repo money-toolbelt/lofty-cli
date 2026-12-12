@@ -7,8 +7,9 @@ terms.
 
 ## Ground rules (this is a trading client — safety first)
 
-- **Never commit secrets or personal data.** The API key lives only in the OS
-  keychain; nothing credential-like belongs in the repo, tests, or fixtures.
+- **Never commit secrets or personal data.** The API key lives only in the CLI's
+  encrypted vault (its key in the OS keychain) or, for an adopted pre-profiles sign-in, in
+  the keychain; nothing credential-like belongs in the repo, tests, or fixtures.
 - **Fixtures: no account/personal data.** `account/` fixtures use dummy ids and
   amounts (`01SAMPLE…`) — never a real account capture. `public/` and internal
   market-data fixtures may contain real *public* marketplace data (property ids,
@@ -18,7 +19,7 @@ terms.
   swap) must prompt for confirmation and require `--force` to proceed
   non-interactively (exit `6` otherwise). Don't add a mutation that can fire
   without one of those.
-- **Secrets never on argv or in logs.** Read them from the keychain or stdin, or for
+- **Secrets never on argv or in logs.** Read them from the vault, the keychain or stdin, or for
   `lofty mcp` a named environment variable.
 
 ## Dev loop

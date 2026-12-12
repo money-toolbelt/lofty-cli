@@ -297,7 +297,7 @@ fn eligibility(program: &Value, mine: &[Value], book: &Value, usdc: f64, held: f
         // Being COVERED qualifies the side; the bar is `minTwoSidedLiquidity`
         // (1 on every live program), NOT `minContracts`. Gating this on
         // `big_enough` conflated the two thresholds and reported properties as
-        // one-sided that Lofty was actually paying — see the regression test.
+        // one-sided that the program pays — see the test.
         if covered {
             if is_buy {
                 bid_shares += qty;
@@ -712,7 +712,7 @@ mod eligibility_tests {
 
     #[test]
     fn a_tiny_out_of_band_ask_still_qualifies_the_side() {
-        // Regression, confirmed against observed payouts: a 4-share in-band bid
+        // Made-up figures: a 4-share in-band bid
         // plus a 1-share ask parked far out of band — the ask failing BOTH
         // minContracts and the band. This shape reports as "not two-sided, $0"
         // if the two thresholds are conflated, yet the program pays it: the
@@ -759,8 +759,7 @@ mod eligibility_tests {
     #[test]
     fn an_undersized_order_qualifies_its_side_but_never_scores() {
         // 2 tokens against minContracts 4. This previously asserted the side did
-        // NOT qualify. That was wrong and it was expensive: properties showed as
-        // earning $0 while Lofty was paying them hourly. minContracts gates
+        // NOT qualify, which would show a paying property as earning $0. minContracts gates
         // SCORE; minTwoSidedLiquidity (1) gates whether the side exists.
         let mine = [order("buy", 50.0, 4.0), order("sell", 52.0, 2.0)];
         let r = eligibility(&program(), &mine, &book(vec![], vec![]), 1000.0, 10.0);
