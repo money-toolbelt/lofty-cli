@@ -7,15 +7,20 @@
 //! always been, so its Always Allow grant carries over.
 
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use pk_cli_auth::profile::Slot;
 use pk_cli_auth::refresh_lock::RefreshLock;
-use pk_cli_auth::vault::{keychain_for, KeyStore, ProfileMove, Vault};
+use pk_cli_auth::vault::{
+    keychain_for, KeyStore, ProfileMove, Vault, KEY_UNUSABLE, KEY_WAIT, REMEDY_DELETE_ENTRY,
+};
 use pk_cli_config::profile::command::{self, update_in, Change, ProfileHost, ProfilesCommand};
 use pk_cli_config::profile::{ProfileName, Profiles};
 use pk_cli_config::ConfigStore;
 use pk_cli_core::private_file::{self, Replace};
-use pk_cli_core::{CliError, CommonArgs};
+use pk_cli_core::{CliError, CommonArgs, Reason};
 use pk_cli_secrets::{QuietRead, Secret};
 use serde::{Deserialize, Serialize};
 
@@ -200,9 +205,18 @@ pub fn store_key(
     })
 }
 
+/// In [`Forgotten::kept_for`]: the key from before profiles, which no profile has adopted.
+const UNADOPTED: &str = "the key from before profiles (name it with `lofty profiles adopt \
+                         <NAME>`, then `lofty --profile <NAME> auth logout --forget`)";
+
 /// In [`Forgotten::kept_for`]: a vault entry no configured profile names, such as one a
 /// rename moved before it failed to change the config.
-const UNNAMED: &str = "a vault entry no profile names";
+fn unnamed(vault: &Vault) -> String {
+    format!(
+        "a vault entry no profile names, in {}",
+        vault.dir().display()
+    )
+}
 
 /// What `auth logout --forget` did.
 #[derive(Debug, PartialEq, Eq)]
@@ -211,9 +225,9 @@ pub struct Forgotten {
     pub key_removed: bool,
     /// The connector's bearer token was removed: no other key is left for it to serve.
     pub token_removed: bool,
-    /// Why the token was kept: the profiles that still hold a key, `api-key` when the
-    /// pre-profiles key is there and no profile has adopted it yet, and [`UNNAMED`] when
-    /// only an entry no profile names is left in the vault.
+    /// Why the token was kept, in words for a person: the profiles that still hold a key,
+    /// [`UNADOPTED`] when the pre-profiles key is there and no profile has adopted it yet,
+    /// and [`unnamed`] when only an entry no profile names is left in the vault.
     pub kept_for: Vec<String>,
 }
 
@@ -235,17 +249,17 @@ pub fn forget(
         let mut kept_for = Vec::new();
         for name in cfg.profiles.names() {
             if *name != profile && keys.holds(&slot(&cfg, name))? {
-                kept_for.push(name.to_string());
+                kept_for.push(format!("profile `{name}`"));
             }
         }
         if cfg.profiles.legacy_owner().is_none()
             && keys.holds(&Slot::Keychain(KEYCHAIN_ACCOUNT.into()))?
         {
-            kept_for.push(KEYCHAIN_ACCOUNT.to_string());
+            kept_for.push(UNADOPTED.to_string());
         }
         // The vault's own key goes with its last entry, whoever that entry belongs to.
         if !keys.vault.clear_if_empty()? && kept_for.is_empty() {
-            kept_for.push(UNNAMED.to_string());
+            kept_for.push(unnamed(&keys.vault));
         }
         let token_removed = if kept_for.is_empty() {
             keys.delete_item(pk_cli_mcp::HTTP_TOKEN_ACCOUNT)?
@@ -269,10 +283,70 @@ pub fn forget(
     })
 }
 
+/// The reason of a vault entry that does not decrypt with the vault's key.
+pub const ENTRY_UNREADABLE: Reason = Reason::Provider("vault_entry_unreadable");
+
 /// The keychain (the pre-profiles item, and the vault's key) and the vault.
 pub struct Keys {
-    keychain: Box<dyn KeyStore>,
+    keychain: Arc<dyn KeyStore>,
     vault: Vault,
+    /// Set for a server ([`Keys::bounded`]): its reads of the pre-profiles item.
+    bound: Option<BoundedRead>,
+}
+
+/// Reads of a keychain item that wait at most `wait`, as `Vault::bound_key_reads` holds the
+/// vault's: one that a dialog holds up is left to answer in the background, and until it does
+/// no other is started.
+struct BoundedRead {
+    wait: Duration,
+    pending: Mutex<Option<Receiver<Answer>>>,
+}
+
+type Answer = Result<Option<Secret>, CliError>;
+
+impl BoundedRead {
+    fn get(&self, keychain: &Arc<dyn KeyStore>, account: &str) -> Answer {
+        let mut pending = self.pending.lock().unwrap();
+        if let Some(rx) = pending.take() {
+            match rx.try_recv() {
+                // What a person allowed while nobody was asking serves this call.
+                Ok(answer) => return answer,
+                Err(mpsc::TryRecvError::Empty) => {
+                    *pending = Some(rx);
+                    return Err(waiting_for_keychain());
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {}
+            }
+        }
+        let (tx, rx) = mpsc::channel();
+        let (keychain, account) = (Arc::clone(keychain), account.to_string());
+        std::thread::spawn(move || {
+            let _ = tx.send(keychain.get(&account));
+        });
+        match rx.recv_timeout(self.wait) {
+            Ok(answer) => answer,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                *pending = Some(rx);
+                Err(waiting_for_keychain())
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(CliError::Keychain(
+                "the keychain read of the API key ended without an answer".into(),
+            )),
+        }
+    }
+}
+
+fn waiting_for_keychain() -> CliError {
+    CliError::Auth(
+        "the keychain has not yet answered whether this program may read the API key; on macOS \
+         a dialog asking for it is open"
+            .into(),
+    )
+    .because(Reason::CredentialUnreadable)
+    .with_remedy(
+        "answer the keychain dialog, choosing Always Allow so it does not ask again, then try \
+         again",
+    )
 }
 
 impl Keys {
@@ -280,30 +354,83 @@ impl Keys {
     /// `~/.config/lofty/vault/`. Nothing is read until a key is asked for.
     pub fn for_binary() -> Result<Self, CliError> {
         Ok(Self {
-            keychain: Box::new(keychain_for(BIN)),
+            keychain: Arc::new(keychain_for(BIN)),
             vault: Vault::for_binary(BIN)?,
+            bound: None,
         })
+    }
+
+    /// For a server, which nobody may be watching: one `Keys` for its whole run, whose vault
+    /// reads its key once, and whose keychain reads each wait at most [`KEY_WAIT`].
+    pub fn for_server() -> Result<Self, CliError> {
+        Ok(Self::for_binary()?.bounded(KEY_WAIT))
+    }
+
+    fn bounded(mut self, wait: Duration) -> Self {
+        self.vault = self.vault.bound_key_reads(wait);
+        self.bound = Some(BoundedRead {
+            wait,
+            pending: Mutex::new(None),
+        });
+        self
+    }
+
+    /// The vault's error with a remedy in this CLI's own commands, for the entry of `profile`
+    /// where one is known. A damaged entry is replaced alone. Without the vault's key no entry
+    /// can be read, and the key item is made again once the entries are gone.
+    fn own_remedy(&self, e: CliError, profile: Option<&str>) -> CliError {
+        if e.reason() == Some(KEY_UNUSABLE) {
+            return e.with_remedy(format!(
+                "no key in the vault can be read without it: run `{BIN} --profile <NAME> auth \
+                 logout --forget` for each profile but an adopted one, whose key is not in the \
+                 vault, then `{BIN} --profile <NAME> auth login`. If it still fails, delete the \
+                 .pkv files left in {} and do both again",
+                self.vault.dir().display()
+            ));
+        }
+        if e.remedy() == Some(REMEDY_DELETE_ENTRY) {
+            return e.because(ENTRY_UNREADABLE).with_remedy(format!(
+                "replace it with `{BIN} --profile {} auth login --overwrite`; the other \
+                 profiles' keys are unaffected",
+                profile.unwrap_or("<NAME>")
+            ));
+        }
+        e
+    }
+
+    fn vault_error(&self, e: CliError, entry: &str) -> CliError {
+        self.own_remedy(e, entry.strip_suffix(&format!("/{ENTRY}")))
     }
 
     #[cfg(test)]
     pub fn new(keychain: impl KeyStore + 'static, vault: Vault) -> Self {
         Self {
-            keychain: Box::new(keychain),
+            keychain: Arc::new(keychain),
             vault,
+            bound: None,
         }
     }
 
     pub fn get(&self, slot: &Slot) -> Result<Option<Secret>, CliError> {
         match slot {
-            Slot::Keychain(account) => self.keychain.get(account),
-            Slot::Vault(entry) => self.vault.get(entry),
+            Slot::Keychain(account) => match &self.bound {
+                Some(bound) => bound.get(&self.keychain, account),
+                None => self.keychain.get(account),
+            },
+            Slot::Vault(entry) => self
+                .vault
+                .get(entry)
+                .map_err(|e| self.vault_error(e, entry)),
         }
     }
 
     pub fn set(&self, slot: &Slot, value: &Secret) -> Result<(), CliError> {
         match slot {
             Slot::Keychain(account) => self.keychain.set(account, value),
-            Slot::Vault(entry) => self.vault.put(entry, value),
+            Slot::Vault(entry) => self
+                .vault
+                .put(entry, value)
+                .map_err(|e| self.vault_error(e, entry)),
         }
     }
 
@@ -455,7 +582,11 @@ impl ProfileHost for Host<'_> {
         if cfg.profiles.legacy_credential(from).is_some() {
             return Ok(());
         }
-        let moved = self.keys.vault.rename_profile(from.as_str(), to.as_str())?;
+        let moved = self
+            .keys
+            .vault
+            .rename_profile(from.as_str(), to.as_str())
+            .map_err(|e| self.keys.own_remedy(e, Some(from.as_str())))?;
         self.note(moved);
         Ok(())
     }
@@ -466,7 +597,11 @@ impl ProfileHost for Host<'_> {
     /// top-level username that item's sign-in used, here and in the config's backup.
     fn remove_data(&self, name: &ProfileName, legacy: Option<&str>) -> Result<(), CliError> {
         let moved = lock(self.store)?.hold(|| {
-            let moved = self.keys.vault.remove_profile(name.as_str())?;
+            let moved = self
+                .keys
+                .vault
+                .remove_profile(name.as_str())
+                .map_err(|e| self.keys.own_remedy(e, Some(name.as_str())))?;
             if let Some(account) = legacy {
                 self.keys.keychain.delete(account)?;
             }
@@ -503,7 +638,6 @@ impl ProfileHost for Host<'_> {
 mod tests {
     use super::*;
     use pk_cli_auth::vault::MemoryKeys;
-    use std::sync::Arc;
 
     /// A temp directory of the test's own, removed when it ends.
     struct Scratch(std::path::PathBuf);
@@ -763,7 +897,7 @@ mod tests {
             Forgotten {
                 key_removed: true,
                 token_removed: false,
-                kept_for: vec![KEYCHAIN_ACCOUNT.to_string()],
+                kept_for: vec![UNADOPTED.to_string()],
             }
         );
         assert!(w.keychain.get(KEYCHAIN_ACCOUNT).unwrap().is_some());
@@ -798,7 +932,7 @@ mod tests {
         // The adopted profile: its item and the top-level username go; work keeps the token.
         let done = forget(&w.store, &w.keys, &name("home")).unwrap();
         assert!(done.key_removed && !done.token_removed);
-        assert_eq!(done.kept_for, ["work"]);
+        assert_eq!(done.kept_for, ["profile `work`"]);
         assert!(w.keychain.get(KEYCHAIN_ACCOUNT).unwrap().is_none());
         assert!(w.cfg().username.is_none());
 
@@ -882,6 +1016,204 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             let mode = std::fs::metadata(&backup).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600);
+        }
+    }
+
+    /// CHANGELOG, "Rolling back to 0.2.x", there and back, step by step: the profiles, their
+    /// keys and the adopted one come back as they were, and the pre-profiles copy holds what
+    /// 0.2 left last, for another rollback.
+    #[test]
+    fn the_documented_rollback_gives_the_profiles_back() {
+        let w = world("rollback");
+        let at = |file: &str| w.tmp.0.join(file);
+        let (config, saved, backup) = (
+            at("config.json"),
+            at("config.json.profiles"),
+            at(BACKUP_NAME),
+        );
+        pre_profiles(&w);
+        w.run(ProfilesCommand::Adopt {
+            name: "home".into(),
+        })
+        .unwrap();
+        add_signed_in(&w, "work", 'w');
+        let upgraded = std::fs::read_to_string(&config).unwrap();
+
+        // Back: save the config, then put the old one in its place. 0.2 writes it whole.
+        std::fs::copy(&config, &saved).unwrap();
+        std::fs::copy(&backup, &config).unwrap();
+        let by_0_2 = r#"{"base_url": "https://api.example.com", "username": "owner@example.com"}"#;
+        std::fs::write(&config, by_0_2).unwrap();
+
+        // Forward: keep what 0.2 left, then the saved config, before any other command.
+        std::fs::copy(&config, &backup).unwrap();
+        std::fs::copy(&saved, &config).unwrap();
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), upgraded);
+        assert_eq!(w.names(), ["home", "work"]);
+        let cfg = w.cfg();
+        assert_eq!(cfg.profiles.legacy_owner(), Some(&name("home")));
+        for (profile, c) in [("home", 'a'), ("work", 'w')] {
+            let stored = w.keys.get(&slot(&cfg, &name(profile))).unwrap().unwrap();
+            assert_eq!(stored.expose(), key(c).expose());
+        }
+        w.run(ProfilesCommand::Add {
+            name: "third".into(),
+        })
+        .unwrap();
+        assert_eq!(w.names(), ["home", "third", "work"]);
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), by_0_2);
+    }
+
+    /// A damaged entry is replaced alone by a new sign-in, and one without the vault's key by
+    /// the commands its remedy names.
+    #[test]
+    fn an_unreadable_vault_is_repaired_by_the_commands_the_remedies_name() {
+        let w = world("repair");
+        for (profile, c) in [("home", 'h'), ("work", 'w')] {
+            add_signed_in(&w, profile, c);
+        }
+        let cfg = w.cfg();
+        let (home, work) = (slot(&cfg, &name("home")), slot(&cfg, &name("work")));
+        let entries = || {
+            std::fs::read_dir(w.tmp.0.join("vault"))
+                .unwrap()
+                .map(|f| f.unwrap().path())
+                .filter(|p| p.extension().is_some_and(|e| e == "pkv"))
+                .collect::<Vec<_>>()
+        };
+        // Damage home's: the entry whose removal leaves work's readable.
+        let damaged = entries()
+            .into_iter()
+            .find(|p| {
+                let whole = std::fs::read(p).unwrap();
+                let mut bad = whole.clone();
+                *bad.last_mut().unwrap() ^= 1;
+                std::fs::write(p, bad).unwrap();
+                let is_home = w.keys.get(&work).is_ok();
+                if !is_home {
+                    std::fs::write(p, whole).unwrap();
+                }
+                is_home
+            })
+            .unwrap();
+        assert!(damaged.exists());
+        let e = w.keys.get(&home).err().unwrap();
+        assert_eq!(e.reason(), Some(ENTRY_UNREADABLE));
+        assert!(
+            e.to_string()
+                .contains("`lofty --profile home auth login --overwrite`"),
+            "{e}"
+        );
+        assert!(w.keys.holds(&home).unwrap(), "seen without decrypting");
+        store_key(&w.store, &w.keys, &name("home"), &home, &key('n')).unwrap();
+        assert_eq!(
+            w.keys.get(&home).unwrap().unwrap().expose(),
+            key('n').expose()
+        );
+
+        // The vault's key is gone, seen by a process that has not cached it.
+        w.vault_keys.forget();
+        let fresh = || {
+            Keys::new(
+                Arc::clone(&w.keychain),
+                Vault::new(Arc::clone(&w.vault_keys), w.tmp.0.join("vault")),
+            )
+        };
+        let e = store_key(&w.store, &fresh(), &name("home"), &home, &key('n')).unwrap_err();
+        assert_eq!(e.reason(), Some(KEY_UNUSABLE));
+        for part in ["auth logout --forget`", "auth login`", "vault"] {
+            assert!(e.to_string().contains(part), "{e}");
+        }
+        for profile in ["home", "work"] {
+            forget(&w.store, &fresh(), &name(profile)).unwrap();
+        }
+        store_key(&w.store, &fresh(), &name("home"), &home, &key('z')).unwrap();
+        assert_eq!(
+            fresh().get(&home).unwrap().unwrap().expose(),
+            key('z').expose()
+        );
+    }
+
+    /// A keychain whose reads wait on a dialog until it is answered.
+    #[derive(Default)]
+    struct Dialog {
+        items: MemoryKeys,
+        answered: Mutex<bool>,
+        bell: std::sync::Condvar,
+        asked: std::sync::atomic::AtomicUsize,
+    }
+
+    impl Dialog {
+        fn asked(&self) -> usize {
+            self.asked.load(std::sync::atomic::Ordering::SeqCst)
+        }
+        fn answer(&self) {
+            *self.answered.lock().unwrap() = true;
+            self.bell.notify_all();
+        }
+    }
+
+    impl KeyStore for Dialog {
+        fn get(&self, account: &str) -> Result<Option<Secret>, CliError> {
+            self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let mut answered = self.answered.lock().unwrap();
+            while !*answered {
+                answered = self.bell.wait(answered).unwrap();
+            }
+            self.items.get(account)
+        }
+        fn set(&self, account: &str, value: &Secret) -> Result<(), CliError> {
+            self.items.set(account, value)
+        }
+        fn delete(&self, account: &str) -> Result<bool, CliError> {
+            self.items.delete(account)
+        }
+    }
+
+    /// A server's read, of the vault's key or of an adopted key, fails within its bound while
+    /// a dialog is open, asks once however many calls come, and serves the answer.
+    #[test]
+    fn a_servers_key_read_is_bounded_and_asks_once() {
+        for adopted in [false, true] {
+            let tmp = Scratch::new(&format!("bounded-{adopted}"));
+            let dialog = Arc::new(Dialog::default());
+            let slot = if adopted {
+                Slot::Keychain(KEYCHAIN_ACCOUNT.into())
+            } else {
+                Slot::Vault("home/api-key".into())
+            };
+            let keys = |dialog: &Arc<Dialog>| {
+                Keys::new(
+                    Arc::clone(dialog),
+                    Vault::new(Arc::clone(dialog), tmp.0.join("vault")),
+                )
+            };
+            *dialog.answered.lock().unwrap() = true;
+            keys(&dialog).set(&slot, &key('h')).unwrap();
+            *dialog.answered.lock().unwrap() = false;
+            let before = dialog.asked();
+
+            let server = keys(&dialog).bounded(Duration::from_millis(50));
+            for _ in 0..3 {
+                let e = server.get(&slot).err().unwrap();
+                assert_eq!(e.reason(), Some(Reason::CredentialUnreadable), "{e}");
+            }
+            assert_eq!(dialog.asked() - before, 1);
+            dialog.answer();
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            let stored = loop {
+                match server.get(&slot) {
+                    Ok(stored) => break stored.unwrap(),
+                    Err(e) => assert!(std::time::Instant::now() < deadline, "{e}"),
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            };
+            assert_eq!(stored.expose(), key('h').expose());
+            assert_eq!(dialog.asked() - before, 1);
+            server.get(&slot).unwrap().unwrap();
+            // The vault's key is kept; an adopted key is read on each call, so a new one
+            // applies on the next.
+            assert_eq!(dialog.asked() - before, 1 + usize::from(adopted));
         }
     }
 
@@ -1068,7 +1400,7 @@ mod tests {
         w.keys.set(&stray, &key('m')).unwrap();
 
         let done = forget(&w.store, &w.keys, &name("work")).unwrap();
-        assert_eq!(done.kept_for, [UNNAMED]);
+        assert_eq!(done.kept_for, [unnamed(&w.keys.vault)]);
         assert!(done.key_removed && !done.token_removed);
         assert!(w.vault_keys.get(VAULT_KEY).unwrap().is_some());
         assert!(w.keys.get(&stray).unwrap().is_some());
@@ -1119,7 +1451,7 @@ mod tests {
             || forget(&w.store, &w.keys, &name("home")),
         )
         .unwrap();
-        assert_eq!(done.kept_for, ["work"]);
+        assert_eq!(done.kept_for, ["profile `work`"]);
         assert!(!done.token_removed);
         assert!(w.keys.holds(&work).unwrap());
     }

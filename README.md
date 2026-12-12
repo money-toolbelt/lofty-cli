@@ -60,7 +60,7 @@ answers `401` without one), so `properties`, `rewards`, `amm`, `account`, `order
 
 These need no profile: `--help`, `--version`, `info`, `profiles …`, `config path|show`,
 `config set|unset base_url`, `catalog`, `api --internal`, `self-update`, `completions` and
-`mcp --list-tools`.
+`mcp --list-tools|--new-token`.
 
 ```console
 $ lofty profiles list                         # names only (profile-list/v1)
@@ -76,7 +76,11 @@ is not moved or renamed, so the keychain's Always Allow grant carries over; adop
 for the item without raising a keychain dialog. Profiles added after it keep their keys in the
 vault. The config as 0.2 last left it is copied to `config.json.pre-profiles`, to go back with;
 it can hold your username, which `auth logout --forget` and `profiles remove` of the adopted
-profile take out of it.
+profile take out of it. To go back to 0.2, follow "Rolling back to 0.2.x" in
+[CHANGELOG.md](CHANGELOG.md), which saves your profiles first.
+
+A launchd agent that runs `lofty mcp --http` must name its profile, or it exits 2 and launchd
+keeps restarting it: see [Use with Claude](#use-with-claude).
 
 ## Commands
 
@@ -431,9 +435,11 @@ for numbers. Token counts and percents stay numbers.
 starts (`lofty --profile <NAME> mcp`), and read its key on each call. Started with neither
 `--profile` nor `--key-from-env`, or with both, the server does not start (exit 2): it names the
 profiles and both forms. A `$LOFTY_API_KEY` set without `--key-from-env` is not read.
-`--list-tools` needs neither. When the key is missing or rejected
-the tools say so and ask you to run `lofty --profile <NAME> auth login --overwrite`. They never ask
-for it themselves.
+`--list-tools` and `--new-token` need neither. When the key is missing or rejected
+the tools say so, with the profile's name, and ask you to run
+`lofty --profile <NAME> auth login --overwrite`. They never ask for it themselves. When macOS has not
+yet let a new binary read the key, a call waits 30 s for the keychain dialog at most, then says to
+answer it.
 
 **Claude Code.** Add the `lofty-cli` plugin from the
 [piekstra plugin marketplace](https://github.com/piekstra/claude-plugins):
@@ -483,6 +489,17 @@ restarts it only when it exits. Its start line names the version.
 $ launchctl kickstart -k gui/$(id -u)/com.piekstra.lofty-mcp-http
 ```
 
+**An agent from before 0.3** runs `lofty mcp --http` without a profile, which now exits 2, so launchd
+keeps restarting it and the connector reports the computer offline. Once, after upgrading, put
+`<string>--profile</string>` and `<string><NAME></string>` before `<string>mcp</string>` in the
+`ProgramArguments` of `~/Library/LaunchAgents/com.piekstra.lofty-mcp-http.plist`, then reload it
+(`kickstart` alone does not reread an edited plist):
+
+```console
+$ launchctl bootout gui/$(id -u)/com.piekstra.lofty-mcp-http
+$ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.piekstra.lofty-mcp-http.plist
+```
+
 `self-update` does not reach a Claude Desktop extension, which runs its own copy. Install the new
 release's `.mcpb` too.
 
@@ -491,7 +508,8 @@ release's `.mcpb` too.
 - **`--json`** on any command prints one machine-readable DTO to stdout, tagged
   with a `schema` field (e.g. `"schema":"rewards-programs/v1"`); diagnostics go
   to stderr, never mixed in.
-- **Exit codes:** `0` ok · `2` usage · `3` auth · `4` not found · `5` upstream, or another
+- **Exit codes:** `0` ok · `1` other failure, e.g. the profile was renamed or removed while the
+  command worked on its key · `2` usage · `3` auth · `4` not found · `5` upstream, or another
   `lofty` held the config lock for 10 s or the key lock for 75 s (the config was not changed; run it again) ·
   `6` confirmation required (non-interactive without `--force`).
 - **Rate limits** (per key): 300 reads/min, 30 writes/min; writes also capped at
@@ -550,7 +568,7 @@ Read-only by default: nothing mutates without an explicit mutating subcommand.
 ```console
 $ make verify     # fmt-check + clippy (-D warnings) + tests + smoke
 $ make test       # unit + integration
-$ cargo run -- rewards programs
+$ cargo run -- --profile <NAME> rewards programs
 ```
 
 Tests are fully **offline**: raw captured API responses live in

@@ -7,7 +7,7 @@
 //! (cli-common DESIGN.md §2.5): there is no default profile. Commands that need no account
 //! run without it: `--help`, `--version`, `info`, `profiles`, `config path|show` and
 //! `config set|unset base_url`, `catalog`, `api --internal`, `self-update`, `completions`,
-//! and `mcp --list-tools` (a running `mcp` takes `--profile`, or `--key-from-env <VAR>`).
+//! and `mcp --list-tools|--new-token` (a running `mcp` takes `--profile`, or `--key-from-env <VAR>`).
 
 mod catalog;
 mod client;
@@ -119,14 +119,14 @@ struct McpCmd {
 
 #[derive(Subcommand, Debug)]
 enum AuthCmd {
-    /// Store your Lofty API key in the OS keychain (verified live first).
+    /// Store the profile's Lofty API key (verified live first).
     Login(LoginArgs),
     /// Report credential state (auth-status/v1).
     Status,
-    /// Clear the session; --forget also removes the stored API key and the connector's
-    /// bearer token.
+    /// Clear the session; --forget also removes the profile's API key and username, and the
+    /// connector's bearer token when no other key is left.
     Logout(LogoutArgs),
-    /// Raw keychain write for rotation / headless setup.
+    /// Store a key without verifying it, for rotation / headless setup.
     SetCredential(SetCredentialArgs),
 }
 
@@ -186,7 +186,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
             || Ok(store.load::<Config>()?.profiles),
             std::env::var(mcp::KEY_VAR).is_ok_and(|v| !v.trim().is_empty()),
         )?;
-        return pk_cli_mcp::run(&cmd.mcp, LoftyTools::new(LiveSource::new(store, account)));
+        return pk_cli_mcp::run(&cmd.mcp, LoftyTools::new(LiveSource::new(store, account)?));
     }
     let cfg: Config = store.load()?;
     // First, before any keychain or network work: an account command names its profile.
@@ -285,7 +285,8 @@ fn auth(
     };
     match cmd {
         AuthCmd::Login(args) => {
-            if keys.get(&slot)?.is_some() && !args.overwrite {
+            // Not read: one that does not decrypt is there all the same, and replaceable.
+            if !args.overwrite && keys.holds(&slot)? {
                 return Err(already());
             }
             if !args.no_verify {
@@ -342,18 +343,21 @@ fn auth(
                         eprintln!("{}", pk_cli_mcp::forget_note(BIN, done.token_removed));
                     } else {
                         eprintln!(
-                            "the `{BIN} mcp --http` token was kept, since a key is left: {}",
+                            "the `{BIN} mcp --http` token was kept, since a key is left: {}. To revoke \
+                             the connector's access now, run `{BIN} mcp --new-token --overwrite` \
+                             and restart the server",
                             done.kept_for.join(", ")
                         );
                     }
                 }
             } else if !cli.common.quiet {
-                eprintln!("nothing session-scoped to clear (API keys are stateless); use --forget to remove the stored key and the connector token");
+                eprintln!("nothing session-scoped to clear (API keys are stateless); use --forget to remove this profile's key (the connector token goes with the last key)");
             }
             Ok(())
         }
         AuthCmd::SetCredential(args) => {
-            if keys.get(&slot)?.is_some() && !args.overwrite {
+            // Not read: one that does not decrypt is there all the same, and replaceable.
+            if !args.overwrite && keys.holds(&slot)? {
                 return Err(already());
             }
             let secret = args.source.read(None)?;

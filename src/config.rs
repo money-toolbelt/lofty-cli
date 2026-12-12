@@ -31,7 +31,7 @@ pub struct Config {
 
     /// The profiles, one Lofty account each; every account command names one. Written even
     /// when empty: a file without it was written by a `lofty` from before profiles, which is
-    /// how the one-time backup (`profile.rs`) and `profiles add` tell the two apart.
+    /// how the copy of an earlier config (`profile.rs`) and `profiles add` tell the two apart.
     #[serde(default)]
     pub profiles: Profiles,
 }

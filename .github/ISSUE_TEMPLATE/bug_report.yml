@@ -28,7 +28,7 @@ body:
       label: What happened
       description: The command you ran (redacted) and what it did vs. what you expected.
       placeholder: |
-        $ lofty rewards programs --json
+        $ lofty --profile <NAME> rewards programs --json
         <redacted output / error>
     validations:
       required: true

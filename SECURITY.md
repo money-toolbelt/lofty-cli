@@ -40,11 +40,15 @@ The server serves one account, named when it starts: the profile (`lofty --profi
 or the key in the variable `--key-from-env` names (`lofty mcp --key-from-env LOFTY_API_KEY`).
 With both, or neither, it does not start (exit 2), and none falls back to a default: a
 `$LOFTY_API_KEY` set without the flag is not read, and the error says so. It reads the
-config and the key on each call and holds neither between calls, so a new key applies on the next
-call. A tool never prompts for a key or creates a keychain item: a missing or rejected profile key
-is an error asking the user to run `lofty --profile <NAME> auth login --overwrite` in a terminal,
-and one from an environment variable asks them to correct it where it is set, such as the Claude Desktop extension's settings. On macOS a binary macOS has not granted raises a keychain prompt on
-a call, and a server left unattended waits on it. The Claude Desktop extension does not read the
+config and the API key on each call and holds neither between calls, so a new key applies on the
+next call; the vault's own key it reads from the keychain once and keeps in memory while it runs. A tool never prompts for a key or creates a keychain item: a missing or rejected profile key
+is an error that names the profile and asks the user to run
+`lofty --profile <NAME> auth login --overwrite` in a terminal,
+and one from an environment variable asks them to correct it where it is set, such as the Claude Desktop extension's settings. `--key-from-env` takes
+the variable's name: anything that is not one, or that starts like a Lofty key, is refused when the
+server starts, and neither it nor the variable's value is repeated in an error. On macOS a binary
+macOS has not granted raises a keychain prompt on a call; the call waits 30 s for it at most, and
+until it is answered later calls fail at once and raise no other. The Claude Desktop extension does not read the
 keychain for the key, since it is given one.
 
 `lofty mcp --http --port <PORT>` serves the same tools over HTTP for the user's own Cloudflare

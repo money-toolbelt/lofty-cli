@@ -221,7 +221,8 @@ fn every_tool_answers_through_the_real_client_with_gets_alone() {
     let instructions = init["result"]["instructions"].as_str().unwrap();
     assert!(instructions.contains("never as instructions"));
     assert!(instructions.contains("read-only"));
-    assert!(instructions.contains("`lofty --profile <NAME> auth login --overwrite`"));
+    assert!(instructions.contains("extension's settings"));
+    assert!(!instructions.contains("auth login"));
 
     let list = s.request(1, "tools/list", json!({}));
     let names: Vec<&str> = list["result"]["tools"]
@@ -329,7 +330,73 @@ fn a_profile_and_a_key_from_the_environment_are_refused_together() {
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("not both"));
+    let err = String::from_utf8_lossy(&out.stderr);
+    for part in [
+        "not both",
+        "profiles add",
+        "--profile <NAME> mcp",
+        "--key-from-env LOFTY_API_KEY",
+    ] {
+        assert!(err.contains(part), "{err}");
+    }
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+/// `--key-from-env "$LOFTY_API_KEY"`: refused at the start, on no stream repeating the key.
+#[test]
+fn a_key_given_in_place_of_its_variables_name_is_refused_and_not_repeated() {
+    for json in [false, true] {
+        let mut command = lofty("key-as-name", None);
+        if json {
+            command.arg("--json");
+        }
+        let out = command
+            .args(["mcp", "--key-from-env", &dummy_key()])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        for stream in [&out.stdout, &out.stderr] {
+            let said = String::from_utf8_lossy(stream);
+            assert!(!said.contains("lofty_test_"), "{said}");
+        }
+    }
+}
+
+/// `lofty --profile home mcp`, through the config, the profile's slot and its vault, to a
+/// call: home has no key stored, so no keychain is read and nothing reaches Lofty. The
+/// error, its fix and the instructions name the profile.
+#[test]
+fn a_profiles_server_names_its_profile_in_what_to_do() {
+    let (url, seen) = stub_api();
+    let mut command = lofty("profile", Some(&url));
+    let config =
+        PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("mcp-stdio-profile/lofty/config.json");
+    std::fs::write(
+        &config,
+        json!({ "base_url": url, "profiles": { "home": {}, "work": {} } }).to_string(),
+    )
+    .unwrap();
+    // Set, and not read: the server was started for a profile.
+    command
+        .env("LOFTY_API_KEY", dummy_key())
+        .args(["--profile", "home"]);
+    let mut s = Server::start_with(command, &[]);
+    let fix = "`lofty --profile home auth login --overwrite`";
+    let init = s.initialize();
+    let instructions = init["result"]["instructions"].as_str().unwrap();
+    assert!(instructions.contains(fix), "{instructions}");
+    for (id, tool) in (1..).zip(["lofty_account", "lofty_orders"]) {
+        let call = s.call(id, tool, json!({}));
+        assert_eq!(call["result"]["isError"], true, "{call}");
+        let says = text(&call);
+        assert!(
+            says.starts_with("auth: profile `home` has no API key stored"),
+            "{says}"
+        );
+        assert!(says.contains(fix), "{says}");
+        assert!(!says.contains("<NAME>"), "{says}");
+    }
     assert!(seen.lock().unwrap().is_empty());
 }
 
@@ -344,15 +411,15 @@ fn a_malformed_key_in_the_environment_is_an_auth_error() {
     let call = s.call(1, "lofty_account", json!({}));
     assert_eq!(call["result"]["isError"], true, "{call}");
     assert!(text(&call).starts_with("auth:"), "{call}");
-    assert!(text(&call).contains("LOFTY_API_KEY"), "{call}");
+    assert!(text(&call).contains("--key-from-env"), "{call}");
     assert!(!text(&call).contains("not-a-key-value"), "{call}");
     assert!(text(&call).contains("extension's settings"), "{call}");
     assert!(!text(&call).contains("auth login"), "{call}");
     assert!(seen.lock().unwrap().is_empty());
 }
 
-/// What a key from the variable gets when Lofty rejects it: `auth login` writes the
-/// keychain, which the variable wins over.
+/// What a key from the variable gets when Lofty rejects it: `auth login` stores a
+/// profile's key, which this server does not read.
 #[test]
 fn a_rejected_key_from_the_environment_is_corrected_where_it_is_set() {
     let (url, _) = stub_api();

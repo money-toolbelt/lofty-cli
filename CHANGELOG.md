@@ -15,7 +15,7 @@ signal.
   `lofty --json --profile <NAME> rewards programs`, `lofty --profile <NAME> auth status --json`.
 - Need no profile: `--help`, `--version`, `info`, `profiles …`, `config path|show`,
   `config set|unset base_url`, `catalog`, `api --internal`, `self-update`, `completions` and
-  `mcp --list-tools`.
+  `mcp --list-tools|--new-token`.
 - **Upgrading: name the existing sign-in once with `lofty profiles adopt <NAME>`.** The key
   stays in its keychain item (`api-key` in `piekstra.lofty`), so its Always Allow grant carries
   over, and adopt looks for it without a keychain dialog. The old top-level `username` becomes
@@ -28,7 +28,8 @@ signal.
   config, so other profiles and `base_url` stay. The `lofty mcp --http` token is removed only
   when no other key is left: another profile's, or the pre-profiles key while no profile has
   adopted it. A pre-profiles key is never removed by another profile's logout.
-  The vault's own key goes with the vault's last entry.
+  The vault's own key goes with the vault's last entry. The message says what the token was kept for
+  and how to revoke it.
 - Before this version replaces a config an earlier version wrote, it copies it to
   `~/.config/lofty/config.json.pre-profiles` (owner-only). After a rollback and a second upgrade
   the copy is replaced, so it is always what the earlier version left last; a config this version
@@ -46,6 +47,18 @@ signal.
   Claude Desktop extension passes `--key-from-env LOFTY_API_KEY`, so it keeps working. Claude
   Code's registration (and the `lofty-cli` plugin's `.mcp.json`) becomes
   `lofty --profile <NAME> mcp`.
+- **Upgrading a launchd agent that runs `lofty mcp --http`:** without a profile it now exits 2 and
+  launchd keeps restarting it. In `~/Library/LaunchAgents/com.piekstra.lofty-mcp-http.plist`, put
+  `<string>--profile</string>` and `<string><NAME></string>` before `<string>mcp</string>`, then run
+  `launchctl bootout gui/$(id -u)/com.piekstra.lofty-mcp-http` and
+  `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.piekstra.lofty-mcp-http.plist`;
+  `launchctl kickstart` alone does not reread an edited plist.
+- `--key-from-env` takes a variable's name: a value that is not one, or that starts like a Lofty
+  key, is refused at the start (exit 2) and never repeated.
+- An MCP server names its profile in its instructions and in a missing or rejected key's error. It
+  reads the vault's key from the keychain once, and waits 30 s at most for a keychain dialog.
+- `auth login --overwrite` and `auth set-credential --overwrite` replace a stored key that does not
+  decrypt. The vault's errors name the `lofty` commands that repair it.
 - `$LOFTY_KEYCHAIN_SERVICE` names another keychain service, for tests.
 - Config writes are locked: two `lofty` commands changing the config at once both land, and a
   write that happens while another command waits on the keychain or Lofty is kept. A writer that
@@ -59,17 +72,33 @@ signal.
 
 ### Rolling back to 0.2.x
 
-0.3.0 moves no key, so 0.2.x still finds the pre-profiles one:
+0.3.0 moves no key, so 0.2.x still finds the pre-profiles one. The profiles are listed only in
+`config.json`, and 0.2.x drops its `profiles` section the next time it writes the file, so save it
+first.
 
-1. Reinstall 0.2.3 (`cargo install --git https://github.com/money-toolbelt/lofty-cli --tag v0.2.3 --locked`, or its release tarball).
-2. Put the old config back: `cp ~/.config/lofty/config.json.pre-profiles ~/.config/lofty/config.json`.
-   0.2.x ignores the `profiles` field, so this step only matters if you changed `base_url` or
-   `username` under 0.3. A username that a 0.3 `auth logout --forget` or `profiles remove`
-   cleared is gone from the copy too: set it again with `lofty config set username`.
-3. 0.2.x reads only the keychain item `api-key` in `piekstra.lofty`, the one `profiles adopt` named.
+1. Save the config: `cp ~/.config/lofty/config.json ~/.config/lofty/config.json.profiles`.
+2. Reinstall 0.2.3 (`cargo install --git https://github.com/money-toolbelt/lofty-cli --tag v0.2.3 --locked`, or its release tarball).
+3. Put the old config back: `cp ~/.config/lofty/config.json.pre-profiles ~/.config/lofty/config.json`.
+   Skip this if there is no such file: 0.2.x reads the new config and ignores `profiles`. A username
+   that a 0.3 `auth logout --forget` or `profiles remove` cleared is gone from the copy too: set it
+   again with 0.2.x's `lofty config set username`.
+4. 0.2.x reads only the keychain item `api-key` in `piekstra.lofty`, the one `profiles adopt` named.
    Keys of profiles added under 0.3 stay in `~/.config/lofty/vault/`, where 0.2.x does not look; if
-   that item was removed under 0.3, run `lofty auth login` again.
-4. Callers that pass `--profile` must drop it: 0.2.x has no such flag.
+   that item was removed under 0.3, sign in again with 0.2.x's `lofty auth login`.
+5. Callers that pass `--profile` must drop it: 0.2.x has no such flag.
+
+To come back to 0.3 with the profiles as they were:
+
+1. Install 0.3, and run no other `lofty` command until step 3 is done.
+2. If you did step 3 above, keep what 0.2.x left, for another rollback:
+   `cp ~/.config/lofty/config.json ~/.config/lofty/config.json.pre-profiles`.
+3. Restore the saved config:
+   `cp ~/.config/lofty/config.json.profiles ~/.config/lofty/config.json`. Profiles in the vault
+   work again at once, and the adopted one reads the keychain item as 0.2.x left it: a key replaced
+   there under 0.2.x is the one it now uses, and after a 0.2.x `auth logout --forget` it needs
+   `lofty --profile <NAME> auth login`. Set a `base_url` or `username` changed under 0.2.x again.
+4. Callers pass `--profile` again. Delete `config.json.profiles`: it holds your profile names and
+   usernames, and no `lofty` command removes it.
 
 ## 0.2.3 — 2026-11-04
 
