@@ -847,9 +847,9 @@ mod rebate_tests {
 
     #[test]
     fn a_taker_fill_earns_nothing() {
-        // Crossing the book pays no rebate — the real corroboration was a sell that
-        // crossed and received nothing while resting fills the same week were paid.
-        let trades = [trade("sell", 71.09, 1.0, 2.0, 1)];
+        // Crossing the book pays no rebate: a sell that crosses receives nothing,
+        // whatever resting fills are paid.
+        let trades = [trade("sell", 60.0, 1.0, 2.0, 1)];
         let r = rebates(&trades, &[], None); // no resting order at that price
         assert_eq!(r["totalRebates"], 0.0);
         assert_eq!(r["takerFills"], 1);

@@ -275,8 +275,8 @@ fn retain_property(payload: &mut Value, property_id: &str) {
 }
 
 /// Everything known about what a token is currently worth, gathered from BOTH
-/// price sources because they disagree — an orderbook read of $50 against a real
-/// bid of $71.09 is what priced a sell 20% under the market.
+/// price sources because they disagree — an orderbook read of $42 against a trades
+/// feed bid of $60 prices a sell at $48, 20% under the market.
 #[derive(Debug, Default, Clone, PartialEq)]
 struct MarketView {
     book_bid: Option<f64>,
@@ -616,11 +616,11 @@ mod tests {
     fn the_higher_of_the_two_disagreeing_sources_wins_for_a_sell() {
         // Being generous about what the market would pay makes the check strict on
         // us — the whole failure was believing the pessimistic source.
-        let b = book(vec![50.0], vec![]);
-        let t = feed(71.09, 71.43, vec![(67.50, 1)]);
+        let b = book(vec![42.0], vec![]);
+        let t = feed(60.0, 60.4, vec![(57.0, 1)]);
         let m = market_view(Some(&b), Some(&t));
-        assert_eq!(m.sell_reference(), Some(71.09));
-        assert_eq!(m.book_bid, Some(50.0));
+        assert_eq!(m.sell_reference(), Some(60.0));
+        assert_eq!(m.book_bid, Some(42.0));
     }
 
     #[test]
@@ -680,10 +680,10 @@ mod tests {
 
     #[test]
     fn describe_shows_the_disagreement_rather_than_hiding_it() {
-        let b = book(vec![50.0], vec![]);
-        let t = feed(71.09, 71.43, vec![(67.50, 1)]);
+        let b = book(vec![42.0], vec![]);
+        let t = feed(60.0, 60.4, vec![(57.0, 1)]);
         let d = market_view(Some(&b), Some(&t)).describe();
-        assert!(d.contains("50.00") && d.contains("71.09"), "{d}");
+        assert!(d.contains("42.00") && d.contains("60.00"), "{d}");
     }
 
     fn lp_programs() -> Value {

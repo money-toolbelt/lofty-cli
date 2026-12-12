@@ -182,7 +182,8 @@ fn with_no_profiles_the_remedy_names_profiles_add() {
         .args(["account", "balance"])
         .assert()
         .code(2)
-        .stderr(predicate::str::contains("profiles add"));
+        .stderr(predicate::str::contains("profiles add"))
+        .stderr(predicate::str::contains("profiles adopt"));
 }
 
 #[test]

@@ -28,6 +28,7 @@ signal.
   config, so other profiles and `base_url` stay. The `lofty mcp --http` token is removed only
   when no other key is left: another profile's, or the pre-profiles key while no profile has
   adopted it. A pre-profiles key is never removed by another profile's logout.
+  The vault's own key goes with the vault's last entry.
 - The first time this version writes the config, it copies it to
   `~/.config/lofty/config.json.pre-profiles` (owner-only, once, and only a config an earlier
   version wrote). `auth logout --forget` and `profiles remove` of the adopted profile take the
@@ -53,7 +54,7 @@ signal.
   renamed or removed while they ran, rather than act on one that is gone.
 - `config unset username` for the profile that adopted the earlier sign-in clears the top-level
   `username` too, which it would otherwise still read.
-- cli-common v0.50.0, up from v0.29.0. serde_json 1.0.157 (RUSTSEC-2026-0649, -0650, -0659) and pin-project-lite 0.2.19 (0.2.17 was yanked), for cargo-deny.
+- cli-common v0.51.0, up from v0.29.0. serde_json 1.0.157 (RUSTSEC-2026-0649, -0650, -0659) and pin-project-lite 0.2.19 (0.2.17 was yanked), for cargo-deny.
 
 ### Rolling back to 0.2.x
 

@@ -132,7 +132,10 @@ impl Account {
                 let configured = profiles()?;
                 let names: Vec<String> = configured.names().map(|n| n.to_string()).collect();
                 let listed = if names.is_empty() {
-                    format!("no profile is configured (`{bin} profiles add <NAME>`)")
+                    format!(
+                        "no profile is configured (`{bin} profiles add <NAME>`, or `{bin} profiles \
+                         adopt <NAME>` to keep a sign-in from before profiles)"
+                    )
                 } else {
                     format!("profiles: {}", names.join(", "))
                 };

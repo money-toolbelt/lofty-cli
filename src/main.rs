@@ -342,7 +342,7 @@ fn auth(
                         eprintln!("{}", pk_cli_mcp::forget_note(BIN, done.token_removed));
                     } else {
                         eprintln!(
-                            "the `{BIN} mcp --http` token was kept: {} still hold a key",
+                            "the `{BIN} mcp --http` token was kept, since a key is left: {}",
                             done.kept_for.join(", ")
                         );
                     }

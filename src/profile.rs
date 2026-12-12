@@ -203,6 +203,10 @@ pub fn store_key(
     })
 }
 
+/// In [`Forgotten::kept_for`]: a vault entry no configured profile names, such as one a
+/// rename moved before it failed to change the config.
+const UNNAMED: &str = "a vault entry no profile names";
+
 /// What `auth logout --forget` did.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Forgotten {
@@ -210,8 +214,9 @@ pub struct Forgotten {
     pub key_removed: bool,
     /// The connector's bearer token was removed: no other key is left for it to serve.
     pub token_removed: bool,
-    /// Why the token was kept: the profiles that still hold a key, and `api-key` when the
-    /// pre-profiles key is there and no profile has adopted it yet.
+    /// Why the token was kept: the profiles that still hold a key, `api-key` when the
+    /// pre-profiles key is there and no profile has adopted it yet, and [`UNNAMED`] when
+    /// only an entry no profile names is left in the vault.
     pub kept_for: Vec<String>,
 }
 
@@ -240,6 +245,10 @@ pub fn forget(
             && keys.holds(&Slot::Keychain(KEYCHAIN_ACCOUNT.into()))?
         {
             kept_for.push(KEYCHAIN_ACCOUNT.to_string());
+        }
+        // The vault's own key goes with its last entry, whoever that entry belongs to.
+        if !keys.vault.clear_if_empty()? && kept_for.is_empty() {
+            kept_for.push(UNNAMED.to_string());
         }
         let token_removed = if kept_for.is_empty() {
             keys.delete_item(pk_cli_mcp::HTTP_TOKEN_ACCOUNT)?
@@ -332,7 +341,8 @@ impl Keys {
 /// `lofty profiles …`. A rename holds the key lock ([`lock`]) from before its vault move to
 /// after its config change, so a sign-in being stored lands first and is moved with the
 /// rest, and one after it finds the profile renamed. A remove takes it in
-/// [`Host::remove_data`], past its confirmation, since a person can be slow to answer.
+/// [`Host::remove_data`], past its confirmation, since a person can be slow to answer, and
+/// again in [`sweep_removed`] once the name is gone.
 pub fn run(cmd: &ProfilesCommand, host: &Host<'_>, common: &CommonArgs) -> Result<(), CliError> {
     match cmd {
         ProfilesCommand::Rename { .. } => {
@@ -351,8 +361,35 @@ pub fn run(cmd: &ProfilesCommand, host: &Host<'_>, common: &CommonArgs) -> Resul
             }
             Ok(())
         }
+        ProfilesCommand::Remove { name, .. } => {
+            let name = ProfileName::parse(name)?;
+            let was_adopted = host.load()?.legacy_credential(&name).is_some();
+            command::run(cmd, host, common)?;
+            sweep_removed(host.store, host.keys, &name, was_adopted)
+        }
         _ => command::run(cmd, host, common),
     }
+}
+
+/// Delete a key a sign-in stored for `name` after a remove deleted its keys and before the
+/// name left the config. From here [`store_key`] finds no such profile, so none follows.
+/// Nothing is touched if the name, or the pre-profiles item, is in use again by now.
+fn sweep_removed(
+    store: &ConfigStore,
+    keys: &Keys,
+    name: &ProfileName,
+    was_adopted: bool,
+) -> Result<(), CliError> {
+    lock(store)?.hold(|| {
+        let cfg: Config = store.load()?;
+        if !cfg.profiles.contains(name) {
+            keys.delete(&Slot::Vault(format!("{name}/{ENTRY}")))?;
+        }
+        if was_adopted && cfg.profiles.legacy_owner().is_none() {
+            keys.delete(&Slot::Keychain(KEYCHAIN_ACCOUNT.into()))?;
+        }
+        Ok(())
+    })
 }
 
 /// Whether the config shows a sign-in from before profiles that no profile has adopted. It
@@ -375,10 +412,10 @@ impl Host<'_> {
     fn note(&self, moved: ProfileMove) {
         if moved.unreadable > 0 && !self.quiet {
             eprintln!(
-                "note: {} file(s) in the vault do not decrypt and were left as they are; \
-                 `{BIN} --profile <NAME> auth logout --forget` removes a profile's key, and \
-                 deleting ~/.config/{BIN}/vault removes them all",
-                moved.unreadable
+                "note: {} file(s) in the vault do not decrypt and were left as they are, \
+                 since nothing says whose they are; they are in {}",
+                moved.unreadable,
+                self.keys.vault.dir().display()
             );
         }
     }
@@ -947,6 +984,60 @@ mod tests {
         assert!(!w.keys.holds(&work).unwrap());
         let job = w.keys.get(&slot(&w.cfg(), &name("job"))).unwrap().unwrap();
         assert_eq!(job.expose(), key('n').expose());
+    }
+
+    /// A key stored after the remove deleted the keys and before the name went is deleted
+    /// once the name has gone, and never one of a profile that is there.
+    #[test]
+    fn a_key_stored_while_the_name_was_going_is_swept() {
+        let w = world("sweep");
+        let (work, item) = (
+            Slot::Vault("work/api-key".into()),
+            Slot::Keychain(KEYCHAIN_ACCOUNT.into()),
+        );
+        for slot in [&work, &item] {
+            w.keys.set(slot, &key('n')).unwrap();
+        }
+        sweep_removed(&w.store, &w.keys, &name("work"), false).unwrap();
+        assert!(!w.keys.holds(&work).unwrap());
+        assert!(w.keys.holds(&item).unwrap(), "not this profile's");
+        sweep_removed(&w.store, &w.keys, &name("home"), true).unwrap();
+        assert!(!w.keys.holds(&item).unwrap());
+
+        // Added, or adopted, again by now: left alone.
+        add_signed_in(&w, "work", 'w');
+        w.keys.set(&item, &key('a')).unwrap();
+        w.run(ProfilesCommand::Adopt {
+            name: "home".into(),
+        })
+        .unwrap();
+        sweep_removed(&w.store, &w.keys, &name("work"), true).unwrap();
+        assert!(w.keys.holds(&work).unwrap() && w.keys.holds(&item).unwrap());
+    }
+
+    /// The vault's key goes with its last entry; an entry no profile names keeps it, and
+    /// the connector token.
+    #[test]
+    fn forget_clears_the_vault_key_only_with_the_last_entry() {
+        const VAULT_KEY: &str = "vault-key";
+        let w = world("vault-key");
+        w.keychain
+            .set(pk_cli_mcp::HTTP_TOKEN_ACCOUNT, &token())
+            .unwrap();
+        add_signed_in(&w, "work", 'w');
+        let stray = Slot::Vault("moved/api-key".into());
+        w.keys.set(&stray, &key('m')).unwrap();
+
+        let done = forget(&w.store, &w.keys, &name("work")).unwrap();
+        assert_eq!(done.kept_for, [UNNAMED]);
+        assert!(done.key_removed && !done.token_removed);
+        assert!(w.vault_keys.get(VAULT_KEY).unwrap().is_some());
+        assert!(w.keys.get(&stray).unwrap().is_some());
+
+        w.keys.delete(&stray).unwrap();
+        let done = forget(&w.store, &w.keys, &name("work")).unwrap();
+        assert!(done.kept_for.is_empty() && done.token_removed);
+        assert!(w.vault_keys.get(VAULT_KEY).unwrap().is_none());
     }
 
     #[test]
