@@ -433,7 +433,10 @@ for numbers. Token counts and percents stay numbers.
 
 **Give it a key first.** Run `lofty --profile <NAME> auth login` in a terminal (see
 [Quick start](#quick-start)). Claude Code and `--http` serve one profile, named when the server
-starts (`lofty --profile <NAME> mcp`), and read its key on each call. Started with neither
+starts (`lofty --profile <NAME> mcp`), and read its key on each call. They serve that profile to the
+end: a rename changes nothing, and once it is removed they read no key, also if a profile of the same
+name is added again, until they are started again. After a rename, put the new name where the server is
+started (the MCP registration, the launchd plist), or its next start fails or serves another profile. Started with neither
 `--profile` nor `--key-from-env`, or with both, the server does not start (exit 2): it names the
 profiles and both forms. A `$LOFTY_API_KEY` set without `--key-from-env` is not read.
 `--list-tools` and `--new-token` need neither. When the key is missing or rejected

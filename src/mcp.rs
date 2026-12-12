@@ -84,9 +84,13 @@ impl Reads for LoftyClient {
 pub trait Source {
     type Api: Reads;
     fn open(&self) -> Result<Self::Api, CliError>;
-    /// Whose key a call uses, for what a failure tells the user to do.
-    fn account(&self) -> &Account;
+    /// Whose key a call uses, for what a failure tells the user to do: a profile under the
+    /// name it has now, since a command that names its old one can act on another account.
+    fn account(&self) -> Account;
 }
+
+/// The reason of a call whose profile was removed after the server started.
+const PROFILE_REMOVED: Reason = Reason::Provider("profile_removed");
 
 /// The account a server serves, fixed when it starts.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -226,25 +230,34 @@ impl Source for LiveSource {
     fn open(&self) -> Result<LoftyClient, CliError> {
         let cfg: Config = self.store.load()?;
         let key = api_key(
-            &self.account,
+            &self.account(),
             |var| std::env::var(var).ok(),
-            |name| {
+            |_| {
                 let (Some(profile), Some(keys)) = (&self.profile, &self.keys) else {
                     unreachable!("a profile's server has its profile and its keys");
                 };
-                cfg.profiles.holder(profile).map_err(|_| {
+                let now = cfg.profiles.holder(profile).map_err(|_| {
                     CliError::Other(format!(
-                        "profile `{name}`, which this server was started for, was removed"
+                        "profile `{}`, which this server was started for, was removed",
+                        profile.name()
                     ))
+                    .because(PROFILE_REMOVED)
                 })?;
-                keys.of(profile)
+                // Under the name it has now, which its errors give.
+                keys.of(&cfg.profiles.stored(&now)?)
             },
         )?;
         LoftyClient::with_key(&cfg, key.expose())
     }
 
-    fn account(&self) -> &Account {
-        &self.account
+    fn account(&self) -> Account {
+        let Some(profile) = &self.profile else {
+            return self.account.clone();
+        };
+        // Removed, or the config does not read: no name is right.
+        let now = self.store.load::<Config>().ok();
+        let now = now.and_then(|cfg| cfg.profiles.holder(profile).ok());
+        Account::Profile(now.map_or_else(|| "<NAME>".into(), |name| name.to_string()))
     }
 }
 
@@ -289,6 +302,14 @@ fn tool_err(e: CliError, account: &Account) -> ToolError {
             return ToolError::other(e.message()).with_fix(format!(
                 "Ask the user to repair it in a terminal, then call again: {}",
                 e.remedy().unwrap_or_default()
+            ));
+        }
+        Some(PROFILE_REMOVED) => {
+            return ToolError::other(e.message()).with_fix(format!(
+                "Calling again will not help. Ask the user to run `{bin} profiles list` in a \
+                 terminal, then start this server again with `--profile <NAME>` for the account \
+                 they mean",
+                bin = crate::BIN
             ));
         }
         // A dialog denied or not answered, or a keyring that is not running: the key is
@@ -747,15 +768,16 @@ impl<S: Source> LoftyTools<S> {
     }
 
     fn err(&self, e: CliError) -> ToolError {
-        tool_err(e, self.source.account())
+        tool_err(e, &self.source.account())
     }
 }
 
 impl<S: Source> Toolset for LoftyTools<S> {
+    /// Made anew for each error, so its sign-in command names the profile as it is called now.
     fn server(&self) -> Server {
         let server = Server::new("lofty", env!("CARGO_PKG_VERSION"), "Lofty", "lofty");
         let server = match self.source.account() {
-            Account::Profile(name) => server.sign_in_command(sign_in(name)),
+            Account::Profile(name) => server.sign_in_command(sign_in(&name)),
             // Nothing here is signed in with a command: the key is set where the server is.
             Account::Env(_) => server.hosted(
                 "through the open-source `lofty` command-line tool; credentials stay on the \

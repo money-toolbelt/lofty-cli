@@ -109,8 +109,8 @@ impl Source for Fake {
     fn open(&self) -> Result<Fake, CliError> {
         Ok(self.clone())
     }
-    fn account(&self) -> &Account {
-        &self.account
+    fn account(&self) -> Account {
+        self.account.clone()
     }
 }
 
@@ -205,8 +205,8 @@ fn listing_the_tools_opens_nothing() {
         fn open(&self) -> Result<Fake, CliError> {
             panic!("listing the tools must not read the config or the key");
         }
-        fn account(&self) -> &Account {
-            &Account::Unneeded
+        fn account(&self) -> Account {
+            Account::Unneeded
         }
     }
     let tools = LoftyTools::new(Refuses);
@@ -1003,9 +1003,44 @@ fn a_server_serves_the_profile_it_was_started_for() {
         cfg.profiles.add(name("home"));
     });
     assert!(server.open().is_ok());
+
+    // Every command it gives is for `main`: `home` is another account now, whose key
+    // `auth login --overwrite` would replace.
+    let tools = LoftyTools::new(server);
+    let says = |e: CliError| {
+        let text = tools.err(e).render(&tools.server());
+        assert!(!text.contains("home"), "{text}");
+        text
+    };
+    let sign_in = "`lofty --profile main auth login --overwrite`";
+    assert!(says(forbidden("forbidden", "Forbidden")).contains(sign_in));
+    assert!(says(CliError::Auth("rejected".into())).contains(sign_in));
+    assert!(says(CliError::Other("unread".into())).contains("--profile main auth status"));
+    let keys = tools.source.keys.as_ref().unwrap();
+    let entry = crate::profile::slot(&home);
+    let opened = || tools.source.open().err().unwrap();
+    for f in std::fs::read_dir(dir.join("vault")).unwrap().flatten() {
+        if f.path().extension().is_some_and(|x| x == "pkv") {
+            std::fs::write(f.path(), b"PKV1 damaged").unwrap();
+        }
+    }
+    assert!(says(opened()).contains(sign_in), "a damaged key");
+    assert!(keys.delete(&entry).unwrap());
+    assert!(says(opened()).contains(sign_in), "no key");
+
     change(&|cfg| assert!(cfg.profiles.remove(&name("main"))));
-    let e = server.open().err().unwrap();
-    assert!(e.message().contains("was removed"), "{e}");
+    let e = opened();
+    assert_eq!(e.reason(), Some(PROFILE_REMOVED));
+    let text = tools.err(e).render(&tools.server());
+    assert!(
+        text.contains("was removed") && text.contains("`lofty profiles list`"),
+        "{text}"
+    );
+    assert!(text.contains("start this server again"), "{text}");
+    assert!(
+        !text.contains("auth status") && !text.contains("auth login"),
+        "{text}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 

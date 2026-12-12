@@ -1764,6 +1764,26 @@ mod tests {
         assert!(cfg.username.is_none());
     }
 
+    /// Another profile whose entry in the config does not read stops a forget before anything
+    /// goes: what is left could not be told afterwards.
+    #[test]
+    fn a_forget_stops_at_another_profile_that_does_not_read() {
+        let w = world("forget-unreadable");
+        add_signed_in(&w, "work", 'w');
+        let config = w.tmp.0.join("config.json");
+        let mut file: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
+        file["profiles"]["work"]["username"] = "w@example.com".into();
+        file["profiles"]["other"] = serde_json::json!({"storage_name": "../not one"});
+        std::fs::write(&config, file.to_string()).unwrap();
+        let work = w.stored("work");
+        let e = forget(&w.store, &w.keys, &work).unwrap_err();
+        assert!(e.message().contains("`other`"), "{e}");
+        assert!(w.keys.holds(&slot(&work)).unwrap());
+        let name = username(&w.cfg(), work.name()).unwrap();
+        assert_eq!(name.as_deref(), Some("w@example.com"));
+    }
+
     #[test]
     fn a_forget_follows_a_rename_and_says_a_removal() {
         for removed in [false, true] {

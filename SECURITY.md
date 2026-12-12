@@ -15,11 +15,11 @@ in a public issue.
 one, each profile's `username` (your account's email). `config.json.pre-profiles` beside it is a
 copy of the config as a `lofty` before 0.3 last left it: its `base_url` and `username`, never a key.
 `config.json.profiles` is there only after a rollback to 0.2.x by the steps in
-[CHANGELOG.md](CHANGELOG.md): a copy of the 0.3 config, with every profile's name and `username`.
+[CHANGELOG.md](CHANGELOG.md): a copy of the config as 0.3 or later left it, with every profile's name and `username`.
 All are owner-only. `auth logout --forget` and `profiles remove` of the profile that adopted the
 earlier sign-in take its username out of the first two, and delete `config.json.pre-profiles` when it
-holds nothing else. No `lofty` command changes `config.json.profiles`: coming back to 0.3 moves it into
-place. 0.2.x removes neither copy, and none of the keys in the vault, so to leave 0.3 for good follow
+holds nothing else. No `lofty` command changes `config.json.profiles`: coming back moves it into place,
+which takes 0.4.0 or later when that version added, adopted or renamed a profile. 0.2.x removes neither copy, and none of the keys in the vault, so to leave 0.3 for good follow
 "To leave 0.3 for good" in the CHANGELOG.
 
 Secrets never go on argv, in a log or in a file in this repository. Config is non-secret, and
@@ -46,7 +46,9 @@ or the key in the variable `--key-from-env` names (`lofty mcp --key-from-env LOF
 With both, or neither, it does not start (exit 2), and none falls back to a default: a
 `$LOFTY_API_KEY` set without the flag is not read, and the error says so. It reads the
 config and the API key on each call and holds neither between calls, so a new key applies on the
-next call; the vault's own key it reads from the keychain once and keeps in memory while it runs. A tool never prompts for a key or creates a keychain item: a missing or rejected profile key
+next call. It keeps which profile it was started for: a rename changes nothing, and once that profile
+is removed it reads no key, also if a profile of the same name is added again, until it is started
+again; the vault's own key it reads from the keychain once and keeps in memory while it runs. A tool never prompts for a key or creates a keychain item: a missing or rejected profile key
 is an error that names the profile and asks the user to run
 `lofty --profile <NAME> auth login --overwrite` in a terminal,
 and one from an environment variable asks them to correct it where it is set, such as the Claude Desktop extension's settings. `--key-from-env` takes
