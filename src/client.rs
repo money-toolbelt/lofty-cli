@@ -12,7 +12,7 @@ use pk_cli_core::{CliError, Reason};
 use serde_json::Value;
 
 use crate::config::Config;
-use crate::profile::{self, Keys};
+use crate::profile::Keys;
 
 /// A 403 from Lofty. Its remedy is kept apart, since a tool replaces it: its reads are not
 /// trading calls, and a 403 here can mean a wrong key or a path that does not exist.
@@ -59,7 +59,7 @@ impl LoftyClient {
     /// Client for `profile`'s authenticated calls; errors with exit 3 if it has no key.
     pub fn new(cfg: &Config, keys: &Keys, profile: &ProfileName) -> Result<Self, CliError> {
         require_secure_url(&cfg.base_url())?;
-        let key = keys.get(&profile::slot(cfg, profile))?.ok_or_else(|| {
+        let key = keys.of(&cfg.profiles.stored(profile)?)?.ok_or_else(|| {
             CliError::Auth(format!(
                 "profile `{profile}` has no API key stored — run `lofty --profile {profile} auth login`"
             ))

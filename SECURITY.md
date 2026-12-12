@@ -8,18 +8,18 @@ in a public issue.
 
 | Secret | Where it lives | Notes |
 | --- | --- | --- |
-| Lofty API key | One per profile, in the CLI's vault (`~/.config/lofty/vault/`, owner-only files, XChaCha20-Poly1305, its key in the OS keychain as service `piekstra.lofty`, item `vault-key`) as entry `<profile>/api-key`; the profile that adopted the pre-0.3 key reads it where it always was, item `api-key` in `piekstra.lofty`. For MCP tools started with `--key-from-env <VAR>` instead of `--profile`, that variable: the Claude Desktop extension keeps its key in Claude Desktop's settings and passes it as `$LOFTY_API_KEY` with `--key-from-env LOFTY_API_KEY`. No variable is read unless that flag names it | Sent only to `base_url`, `https://api.lofty.ai` unless you changed it in your own config file. `base_url` and `lofty api` URLs must be `https`: plain `http` is refused except to this machine, and so is a redirect that leaves `https` |
+| Lofty API key | One per profile, in the CLI's vault (`~/.config/lofty/vault/`, owner-only files, XChaCha20-Poly1305, its key in the OS keychain as service `piekstra.lofty`, item `vault-key`) as entry `<storage name>/api-key`; the profile that adopted the pre-0.3 key reads it where it always was, item `api-key` in `piekstra.lofty`. For MCP tools started with `--key-from-env <VAR>` instead of `--profile`, that variable: the Claude Desktop extension keeps its key in Claude Desktop's settings and passes it as `$LOFTY_API_KEY` with `--key-from-env LOFTY_API_KEY`. No variable is read unless that flag names it | Sent only to `base_url`, `https://api.lofty.ai` unless you changed it in your own config file. `base_url` and `lofty api` URLs must be `https`: plain `http` is refused except to this machine, and so is a redirect that leaves `https` |
 | `--http` bearer token | OS keychain, service `piekstra.lofty`, item `mcp-http-token`, or `LOFTY_MCP_TOKEN`; **a copy in your Cloudflare Worker**, as its `HOME_LOFTY_TOKEN` secret | Only if you use `lofty mcp --http`. It admits a caller to the read-only tools. It signs in to nothing at Lofty |
 
 `~/.config/lofty/config.json` holds no secret, but it holds your profile names and, if you set
 one, each profile's `username` (your account's email). `config.json.pre-profiles` beside it is a
 copy of the config as a `lofty` before 0.3 last left it: its `base_url` and `username`, never a key.
 `config.json.profiles` is there only after a rollback to 0.2.x by the steps in
-[CHANGELOG.md](CHANGELOG.md): a copy of the 0.3 config, with every profile's name and `username`.
+[CHANGELOG.md](CHANGELOG.md): a copy of the config as 0.3 or later left it, with every profile's name and `username`.
 All are owner-only. `auth logout --forget` and `profiles remove` of the profile that adopted the
 earlier sign-in take its username out of the first two, and delete `config.json.pre-profiles` when it
-holds nothing else. No `lofty` command changes `config.json.profiles`: coming back to 0.3 moves it into
-place. 0.2.x removes neither copy, and none of the keys in the vault, so to leave 0.3 for good follow
+holds nothing else. No `lofty` command changes `config.json.profiles`: coming back moves it into place,
+which takes 0.4.0 or later when that version added, adopted or renamed a profile. 0.2.x removes neither copy, and none of the keys in the vault, so to leave 0.3 for good follow
 "To leave 0.3 for good" in the CHANGELOG.
 
 Secrets never go on argv, in a log or in a file in this repository. Config is non-secret, and
@@ -46,7 +46,9 @@ or the key in the variable `--key-from-env` names (`lofty mcp --key-from-env LOF
 With both, or neither, it does not start (exit 2), and none falls back to a default: a
 `$LOFTY_API_KEY` set without the flag is not read, and the error says so. It reads the
 config and the API key on each call and holds neither between calls, so a new key applies on the
-next call; the vault's own key it reads from the keychain once and keeps in memory while it runs. A tool never prompts for a key or creates a keychain item: a missing or rejected profile key
+next call. It keeps which profile it was started for: a rename changes nothing, and once that profile
+is removed it reads no key, also if a profile of the same name is added again, until it is started
+again; the vault's own key it reads from the keychain once and keeps in memory while it runs. A tool never prompts for a key or creates a keychain item: a missing or rejected profile key
 is an error that names the profile and asks the user to run
 `lofty --profile <NAME> auth login --overwrite` in a terminal,
 and one from an environment variable asks them to correct it where it is set, such as the Claude Desktop extension's settings. `--key-from-env` takes

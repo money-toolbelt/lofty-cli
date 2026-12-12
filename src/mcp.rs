@@ -23,7 +23,7 @@
 use std::time::{Duration, Instant};
 
 use pk_cli_auth::vault::KEY_UNUSABLE;
-use pk_cli_config::profile;
+use pk_cli_config::profile::{self, StoredProfile};
 use pk_cli_config::ConfigStore;
 use pk_cli_core::{dates, CliError, Reason};
 use pk_cli_mcp::{
@@ -40,7 +40,7 @@ use crate::commands::book::{self, BookSide};
 use crate::commands::orders::is_open;
 use crate::commands::portfolio::RentStatus;
 use crate::config::Config;
-use crate::profile::{Keys, ENTRY_UNREADABLE};
+use crate::profile::Keys;
 
 pub const ACCOUNT_TOOL: &str = "lofty_account";
 pub const ORDERS_TOOL: &str = "lofty_orders";
@@ -84,9 +84,13 @@ impl Reads for LoftyClient {
 pub trait Source {
     type Api: Reads;
     fn open(&self) -> Result<Self::Api, CliError>;
-    /// Whose key a call uses, for what a failure tells the user to do.
-    fn account(&self) -> &Account;
+    /// Whose key a call uses, for what a failure tells the user to do: a profile under the
+    /// name it has now, since a command that names its old one can act on another account.
+    fn account(&self) -> Account;
 }
+
+/// The reason of a call whose profile was removed after the server started.
+const PROFILE_REMOVED: Reason = Reason::Provider("profile_removed");
 
 /// The account a server serves, fixed when it starts.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -181,6 +185,9 @@ fn is_variable_name(s: &str) -> bool {
 pub struct LiveSource {
     store: ConfigStore,
     account: Account,
+    /// The profile as it was at the start, by where its key is kept: a rename while the server
+    /// runs changes nothing, and another profile that gets its name is never served.
+    profile: Option<StoredProfile>,
     /// One for the server's whole run, so the vault's key is read from the keychain once.
     /// `None` for an account that is not a profile, which reads no key store.
     keys: Option<Keys>,
@@ -192,9 +199,26 @@ impl LiveSource {
             Account::Profile(_) => Some(Keys::for_server()?),
             Account::Env(_) | Account::Unneeded => None,
         };
+        Self::with_keys(store, account, keys)
+    }
+
+    fn with_keys(
+        store: ConfigStore,
+        account: Account,
+        keys: Option<Keys>,
+    ) -> Result<Self, CliError> {
+        let profile = match &account {
+            Account::Profile(name) => {
+                let cfg: Config = store.load()?;
+                let name = profile::require(Some(name), &cfg.profiles, crate::BIN)?;
+                Some(cfg.profiles.stored(&name)?)
+            }
+            Account::Env(_) | Account::Unneeded => None,
+        };
         Ok(Self {
             store,
             account,
+            profile,
             keys,
         })
     }
@@ -206,19 +230,34 @@ impl Source for LiveSource {
     fn open(&self) -> Result<LoftyClient, CliError> {
         let cfg: Config = self.store.load()?;
         let key = api_key(
-            &self.account,
+            &self.account(),
             |var| std::env::var(var).ok(),
-            |name| {
-                let name = profile::require(Some(name), &cfg.profiles, crate::BIN)?;
-                let keys = self.keys.as_ref().expect("a profile's server has its keys");
-                keys.get(&crate::profile::slot(&cfg, &name))
+            |_| {
+                let (Some(profile), Some(keys)) = (&self.profile, &self.keys) else {
+                    unreachable!("a profile's server has its profile and its keys");
+                };
+                let now = cfg.profiles.holder(profile).map_err(|_| {
+                    CliError::Other(format!(
+                        "profile `{}`, which this server was started for, was removed",
+                        profile.name()
+                    ))
+                    .because(PROFILE_REMOVED)
+                })?;
+                // Under the name it has now, which its errors give.
+                keys.of(&cfg.profiles.stored(&now)?)
             },
         )?;
         LoftyClient::with_key(&cfg, key.expose())
     }
 
-    fn account(&self) -> &Account {
-        &self.account
+    fn account(&self) -> Account {
+        let Some(profile) = &self.profile else {
+            return self.account.clone();
+        };
+        // Removed, or the config does not read: no name is right.
+        let now = self.store.load::<Config>().ok();
+        let now = now.and_then(|cfg| cfg.profiles.holder(profile).ok());
+        Account::Profile(now.map_or_else(|| "<NAME>".into(), |name| name.to_string()))
     }
 }
 
@@ -258,19 +297,31 @@ fn tool_err(e: CliError, account: &Account) -> ToolError {
     };
     let key_is_passed_in = matches!(account, Account::Env(_));
     match e.reason() {
-        // The vault, whose errors carry this CLI's own commands (`Keys::own_remedy`).
-        Some(KEY_UNUSABLE | ENTRY_UNREADABLE) => {
+        // A damaged or lost key, whose errors carry this CLI's own commands (`Keys::own_remedy`).
+        Some(KEY_UNUSABLE | Reason::CredentialUnreadable) => {
             return ToolError::other(e.message()).with_fix(format!(
                 "Ask the user to repair it in a terminal, then call again: {}",
                 e.remedy().unwrap_or_default()
             ));
         }
-        // A dialog nobody has answered: the key is there, so no new sign-in.
-        Some(Reason::CredentialUnreadable) => {
-            return ToolError::auth(e.message()).with_fix(
+        Some(PROFILE_REMOVED) => {
+            return ToolError::other(e.message()).with_fix(format!(
+                "Calling again will not help. Ask the user to run `{bin} profiles list` in a \
+                 terminal, then start this server again with `--profile <NAME>` for the account \
+                 they mean",
+                bin = crate::BIN
+            ));
+        }
+        // A dialog denied or not answered, or a keyring that is not running: the key is
+        // there, so no new sign-in.
+        Some(Reason::KeyNotRead) => {
+            return ToolError::auth(e.message()).with_fix(if cfg!(target_os = "macos") {
                 "Ask the user to answer the keychain dialog for `lofty` on their computer with \
-                 Always Allow, then call again. A new sign-in is not needed",
-            );
+                 Always Allow, then call again. A new sign-in is not needed"
+            } else {
+                "Ask the user to unlock or start their desktop keyring, then call again. A new \
+                 sign-in is not needed"
+            });
         }
         // Lofty's trap (docs/api.md): a wrong key, and a path or id that does not exist,
         // can both answer 403.
@@ -305,14 +356,19 @@ fn tool_err(e: CliError, account: &Account) -> ToolError {
         CliError::Auth(m) if key_is_passed_in => {
             ToolError::auth(m).with_fix(CORRECT_THE_PASSED_KEY)
         }
-        // The command that fixes it is the server's `sign_in_command`, naming the profile too.
+        // The server's own `sign_in_command` names no profile, so this does.
         CliError::Auth(m) => ToolError::auth(match profile {
             Some(p) if !m.contains(&format!("`{p}`")) => format!("profile `{p}`: {m}"),
             _ => m,
-        }),
+        })
+        .with_fix(format!(
+            "Ask the user to run `{}` in a terminal, then call the tool again. Tools never sign in \
+             or create credentials themselves",
+            sign_in(profile.unwrap_or("<NAME>"))
+        )),
         CliError::NotFound(m) => ToolError::not_found(format!("Lofty has no such record: {m}"))
             .with_fix("Check property_id against lofty_account or lofty.ai, then call again"),
-        // A person's answer to a prompt, or a keyring that is not running: not a bad key.
+        // Not a read, which has a reason (above), and not a bad key.
         CliError::Keychain(m) => ToolError::other(format!("the keychain could not be used: {m}"))
             .with_fix(if cfg!(target_os = "macos") {
                 "Ask the user to allow `lofty` in the keychain prompt, or in Keychain Access, \
@@ -717,15 +773,16 @@ impl<S: Source> LoftyTools<S> {
     }
 
     fn err(&self, e: CliError) -> ToolError {
-        tool_err(e, self.source.account())
+        tool_err(e, &self.source.account())
     }
 }
 
 impl<S: Source> Toolset for LoftyTools<S> {
+    /// Names no profile: the instructions made from it are given once, at the start, and the
+    /// name can be another account's by the time they are followed. `tool_err` names it.
     fn server(&self) -> Server {
         let server = Server::new("lofty", env!("CARGO_PKG_VERSION"), "Lofty", "lofty");
         let server = match self.source.account() {
-            Account::Profile(name) => server.sign_in_command(sign_in(name)),
             // Nothing here is signed in with a command: the key is set where the server is.
             Account::Env(_) => server.hosted(
                 "through the open-source `lofty` command-line tool; credentials stay on the \
@@ -733,7 +790,7 @@ impl<S: Source> Toolset for LoftyTools<S> {
                 "ask the user to correct the API key in the Claude Desktop extension's settings, \
                  or in the variable --key-from-env names where the server is started",
             ),
-            Account::Unneeded => server.sign_in_command(sign_in("<NAME>")),
+            Account::Profile(_) | Account::Unneeded => server.sign_in_command(sign_in("<NAME>")),
         };
         server.instructions(
             "These tools are read-only: none can place or cancel an order or swap, whatever \
@@ -1099,7 +1156,7 @@ fn locate<A: Reads>(
                 Ok(None) | Err(_) => missing += 1,
             },
             Err(e) if e.reason() == Some(Reason::Forbidden) => missing += 1,
-            Err(e) if e.is_auth() || matches!(e, CliError::Keychain(_)) => return Err(e),
+            Err(e) if e.is_auth() || matches!(e.base(), CliError::Keychain(_)) => return Err(e),
             Err(CliError::NotFound(_)) => missing += 1,
             Err(_) => {
                 missing += 1;

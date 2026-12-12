@@ -8,7 +8,7 @@ Guidance for AI coding agents (and humans) working in this repo. Tool-agnostic;
 `lofty` — a Rust CLI for the [Lofty](https://www.lofty.ai) fractional
 real-estate marketplace API. A thin, Lofty-specific layer over the shared
 [`cli-common`](https://github.com/piekstra/cli-common) `pk-cli-*` crates (auth,
-http, config, secrets, self-update, mcp), pinned to tag **v0.51.0**. This repo owns only
+http, config, secrets, self-update, mcp), pinned to tag **v0.56.0**. This repo owns only
 the Lofty commands and their DTOs.
 
 ## Build, test, lint
@@ -56,8 +56,9 @@ Run `make verify` before considering a change done — it's exactly what CI runs
   website API (`--internal`, `/prod`).
 - `src/config.rs` — non-secret config, including the `profiles`; the API key is never in it.
 - `src/profile.rs` — profiles (cli-common `DESIGN.md` §2.5): where a profile's key lives
-  (vault entry `<profile>/api-key`, or the pre-profiles keychain item `api-key` for the
-  profile that adopted it), per-profile settings (`username`), and the `profiles` command's
+  (vault entry `<storage name>/api-key`, or the pre-profiles keychain item `api-key` for the
+  profile that adopted it; `StoredProfile::storage` stays through a rename, so never build a
+  key from the profile's name), per-profile settings (`username`), and the `profiles` command's
   `ProfileHost`. **Every config write goes through `profile::update`** (cli-common's locked
   `ConfigStore::update`, plus the copy of a config from before profiles), never `load` then `save`: do keychain,
   network and prompt work first, then check again in the closure what it relied on. `lofty mcp` serves one account named at its start: `--profile <NAME>`,
@@ -87,7 +88,7 @@ Run `make verify` before considering a change done — it's exactly what CI runs
   environment variable, a lone profile never picked. Profile-free: `--help`, `--version`,
   `info`, `profiles`, `config path|show`, `config set|unset base_url`, `catalog`,
   `api --internal`, `self-update`, `completions`, `mcp --list-tools|--new-token`.
-- **Exit codes:** 0 ok · 1 other failure, e.g. the profile was renamed or removed while the
+- **Exit codes:** 0 ok · 1 other failure, e.g. the profile was removed while the
   command worked on its key · 2 usage · 3 auth · 4 not found · 5 upstream, or the
   config or key lock stayed held · 6
   confirmation required. Validate args and confirm **before** touching the
