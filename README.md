@@ -501,16 +501,16 @@ release's `.mcpb` too.
 
 **Limit orders are priced against the market before they are sent.** `orders
 create` reads BOTH the order book and the trades feed — they disagree, and
-trusting the wrong one is how a sell got priced 20% under the market on an
-illiquid book and filled instantly:
+trusting the wrong one is how a sell gets priced 20% under the market on an
+illiquid book and fills instantly (illustrative figures):
 
 ```console
-$ lofty --profile <NAME> orders create --property-id <ID> --direction sell --price 57.12 --quantity 1
-error: sell at $57.12 is AT OR BELOW the best bid $71.09 — it will fill
+$ lofty --profile <NAME> orders create --property-id <ID> --direction sell --price 48.00 --quantity 1
+error: sell at $48.00 is AT OR BELOW the best bid $60.00 — it will fill
 immediately as a taker, not rest on the book
-  orderbook   bid $50.00  ask —
-  trades feed bid $71.09  ask $71.43
-  last trade  $67.50   (42 recent print(s))
+  orderbook   bid $42.00  ask —
+  trades feed bid $60.00  ask $60.40
+  last trade  $57.00   (12 recent print(s))
 
 If you understand and accept that this may lose money against the listed price,
 re-run with --accept-below-market.

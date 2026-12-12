@@ -599,17 +599,17 @@ mod tests {
     }
 
     #[test]
-    fn refuses_the_sell_that_actually_lost_money() {
-        // The real incident: the ORDERBOOK reported a $50 best bid while the trades
-        // feed reported $71.09 and the last print was $67.50. Trusting the orderbook
-        // priced a sell at $57.12, which crossed and filled instantly.
-        let b = book(vec![50.0, 45.0], vec![]);
-        let t = feed(71.09, 71.43, vec![(67.50, 1_785_500_000_000)]);
+    fn refuses_a_sell_priced_from_the_stale_orderbook() {
+        // The ORDERBOOK reports a $42 best bid while the trades feed reports $60 and the
+        // last print was $57. Trusting the orderbook prices a sell at $48, which crosses
+        // and fills instantly. Made-up figures.
+        let b = book(vec![42.0, 38.0], vec![]);
+        let t = feed(60.0, 60.4, vec![(57.0, 1_785_500_000_000)]);
         let m = market_view(Some(&b), Some(&t));
-        let why = m.objection("sell", 57.12).expect("must object");
+        let why = m.objection("sell", 48.0).expect("must object");
         assert!(why.contains("BELOW the best bid"), "{why}");
         // It must quote the REAL bid, not the stale orderbook one.
-        assert!(why.contains("71.09"), "{why}");
+        assert!(why.contains("60.00"), "{why}");
     }
 
     #[test]
