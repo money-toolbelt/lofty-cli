@@ -1059,14 +1059,21 @@ mod tests {
                 let home = Scratch::new(&format!("rollback-home-{with_copy}-{then:?}"));
                 std::fs::create_dir_all(home.0.join(".config")).unwrap();
                 std::os::unix::fs::symlink(&w.tmp.0, home.0.join(".config/lofty")).unwrap();
+                // Nothing of the caller's environment, and no installed `lofty` on PATH, so a
+                // command added to a block cannot reach the real config or keychain.
                 let sh = |block: &str| {
-                    std::process::Command::new("sh")
+                    let out = std::process::Command::new("/bin/sh")
                         .args(["-c", block])
+                        .env_clear()
+                        .env("PATH", "/usr/bin:/bin")
                         .env("HOME", &home.0)
                         .output()
-                        .unwrap()
-                        .status
-                        .success()
+                        .unwrap();
+                    if !out.status.success() {
+                        // Shown by the test harness only when the test fails.
+                        eprintln!("{case}: {}", String::from_utf8_lossy(&out.stderr));
+                    }
+                    out.status.success()
                 };
                 let read = |file: &str| std::fs::read_to_string(w.tmp.0.join(file)).ok();
                 let files = || ["config.json", "config.json.profiles", BACKUP_NAME].map(&read);

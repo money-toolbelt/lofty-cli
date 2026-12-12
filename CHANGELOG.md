@@ -94,7 +94,13 @@ second time.
 3. 0.2.x reads only the keychain item `api-key` in `piekstra.lofty`, the one `profiles adopt` named.
    Keys of profiles added under 0.3 stay in `~/.config/lofty/vault/`, where 0.2.x does not look; if
    that item was removed under 0.3, sign in again with 0.2.x's `lofty auth login`.
-4. Callers that pass `--profile` must drop it: 0.2.x has no such flag.
+4. Before any other command, run 0.2.x's `lofty account balance` and check that it is the account you
+   expect. The key decides which account an order trades on. The `username` in the config is a label
+   nothing checks against Lofty, so if the adopted profile signed in to another account under 0.3,
+   the restored label still names the old one. For the wrong account, sign in again with 0.2.x's
+   `lofty auth login --overwrite`; for the right one, correct the label with
+   `lofty config set username`.
+5. Callers that pass `--profile` must drop it: 0.2.x has no such flag.
 
 To come back to 0.3 with the profiles as they were:
 
@@ -114,7 +120,11 @@ To come back to 0.3 with the profiles as they were:
 3. The adopted profile reads the keychain item as 0.2.x left it. A key replaced there by 0.2.x's
    `auth login` or `auth set-credential` is the one it now uses, and after 0.2.x's
    `auth logout --forget` it needs `lofty --profile <NAME> auth login`.
-4. Callers pass `--profile` again.
+4. So before any other command of the adopted profile, run `lofty --profile <NAME> account balance` and
+   check that it is the account you expect: the restored `username` does not follow a sign-in made
+   under 0.2.x. For the wrong account, run `lofty --profile <NAME> auth login --overwrite`; for the
+   right one, correct the label with `lofty --profile <NAME> config set username`.
+5. Callers pass `--profile` again.
 
 ## 0.2.3 — 2026-11-04
 
