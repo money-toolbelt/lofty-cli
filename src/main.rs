@@ -59,7 +59,7 @@ enum Command {
     #[command(subcommand)]
     Auth(AuthCmd),
     /// The profiles (one Lofty account each) this CLI keeps: list, add, rename, remove,
-    /// adopt. Needs no --profile.
+    /// adopt, and what earlier ones left (leftovers). Needs no --profile.
     #[command(subcommand)]
     Profiles(ProfilesCommand),
     /// Non-secret settings.
@@ -211,7 +211,6 @@ fn run(cli: &Cli) -> Result<(), CliError> {
             let host = profile::Host {
                 store: &store,
                 keys: &keys,
-                quiet: cli.common.quiet,
             };
             profile::run(cmd, &host, &cli.common)
         }
@@ -277,7 +276,10 @@ fn auth(
     profile: &ProfileName,
 ) -> Result<(), CliError> {
     let keys = Keys::for_binary()?;
-    let slot = profile::slot(cfg, profile);
+    // The profile by where its key is kept, so a rename meanwhile changes nothing and one of
+    // the same name added meanwhile is never taken for it.
+    let stored = cfg.profiles.stored(profile)?;
+    let slot = profile::slot(&stored);
     let already = || -> CliError {
         CliError::Usage(format!(
             "profile `{profile}` has an API key stored already; pass --overwrite to replace it"
@@ -293,6 +295,7 @@ fn auth(
                 // The key goes to this host, so refuse it before asking for the key.
                 require_secure_url(&cfg.base_url())?;
             }
+            keys.before_signin(&stored)?;
             let prompt = if args.non_interactive {
                 None
             } else {
@@ -312,23 +315,23 @@ fn auth(
                     eprintln!("key verified against /account/balance");
                 }
             }
-            profile::store_key(store, &keys, profile, &slot, &secret)?;
+            profile::store_key(store, &keys, &stored, &secret)?;
             if !cli.common.quiet {
                 eprintln!("API key stored for profile `{profile}`");
             }
             Ok(())
         }
         AuthCmd::Status => {
-            let stored = keys.get(&slot)?.is_some();
-            let mut status = AuthStatus::new(true, stored, pk_cli_auth::AuthMethod::Password);
+            let held = keys.of(&stored)?.is_some();
+            let mut status = AuthStatus::new(true, held, pk_cli_auth::AuthMethod::Password);
             status.username = profile::username(cfg, profile)?;
-            status.credential_in_keychain = Some(stored);
+            status.credential_in_keychain = Some(held);
             status.emit(cli.common.json);
             Ok(())
         }
         AuthCmd::Logout(args) => {
             if args.forget {
-                let done = profile::forget(store, &keys, profile)?;
+                let done = profile::forget(store, &keys, &stored)?;
                 if !cli.common.quiet {
                     eprintln!(
                         "API key and settings of profile `{profile}` {}; \
@@ -360,8 +363,9 @@ fn auth(
             if !args.overwrite && keys.holds(&slot)? {
                 return Err(already());
             }
+            keys.before_signin(&stored)?;
             let secret = args.source.read(None)?;
-            profile::store_key(store, &keys, profile, &slot, &secret)?;
+            profile::store_key(store, &keys, &stored, &secret)?;
             if !cli.common.quiet {
                 eprintln!("API key stored for profile `{profile}`");
             }

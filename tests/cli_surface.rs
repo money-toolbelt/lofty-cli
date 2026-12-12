@@ -257,6 +257,12 @@ fn profiles_add_list_rename_remove() {
         .success();
     assert_eq!(json_of(&out)["from"], "work");
     assert_eq!(names(), ["home", "job"]);
+    let out = home
+        .lofty()
+        .args(["--json", "profiles", "leftovers"])
+        .assert()
+        .success();
+    assert_eq!(json_of(&out)["leftovers"], serde_json::json!([]));
 
     // Removing asks; with nobody to ask it is exit 6 and changes nothing.
     home.lofty()

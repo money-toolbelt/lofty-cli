@@ -23,7 +23,7 @@
 use std::time::{Duration, Instant};
 
 use pk_cli_auth::vault::KEY_UNUSABLE;
-use pk_cli_config::profile;
+use pk_cli_config::profile::{self, StoredProfile};
 use pk_cli_config::ConfigStore;
 use pk_cli_core::{dates, CliError, Reason};
 use pk_cli_mcp::{
@@ -40,7 +40,7 @@ use crate::commands::book::{self, BookSide};
 use crate::commands::orders::is_open;
 use crate::commands::portfolio::RentStatus;
 use crate::config::Config;
-use crate::profile::{Keys, ENTRY_UNREADABLE};
+use crate::profile::Keys;
 
 pub const ACCOUNT_TOOL: &str = "lofty_account";
 pub const ORDERS_TOOL: &str = "lofty_orders";
@@ -181,6 +181,9 @@ fn is_variable_name(s: &str) -> bool {
 pub struct LiveSource {
     store: ConfigStore,
     account: Account,
+    /// The profile as it was at the start, by where its key is kept: a rename while the server
+    /// runs changes nothing, and another profile that gets its name is never served.
+    profile: Option<StoredProfile>,
     /// One for the server's whole run, so the vault's key is read from the keychain once.
     /// `None` for an account that is not a profile, which reads no key store.
     keys: Option<Keys>,
@@ -192,9 +195,26 @@ impl LiveSource {
             Account::Profile(_) => Some(Keys::for_server()?),
             Account::Env(_) | Account::Unneeded => None,
         };
+        Self::with_keys(store, account, keys)
+    }
+
+    fn with_keys(
+        store: ConfigStore,
+        account: Account,
+        keys: Option<Keys>,
+    ) -> Result<Self, CliError> {
+        let profile = match &account {
+            Account::Profile(name) => {
+                let cfg: Config = store.load()?;
+                let name = profile::require(Some(name), &cfg.profiles, crate::BIN)?;
+                Some(cfg.profiles.stored(&name)?)
+            }
+            Account::Env(_) | Account::Unneeded => None,
+        };
         Ok(Self {
             store,
             account,
+            profile,
             keys,
         })
     }
@@ -209,9 +229,15 @@ impl Source for LiveSource {
             &self.account,
             |var| std::env::var(var).ok(),
             |name| {
-                let name = profile::require(Some(name), &cfg.profiles, crate::BIN)?;
-                let keys = self.keys.as_ref().expect("a profile's server has its keys");
-                keys.get(&crate::profile::slot(&cfg, &name))
+                let (Some(profile), Some(keys)) = (&self.profile, &self.keys) else {
+                    unreachable!("a profile's server has its profile and its keys");
+                };
+                cfg.profiles.holder(profile).map_err(|_| {
+                    CliError::Other(format!(
+                        "profile `{name}`, which this server was started for, was removed"
+                    ))
+                })?;
+                keys.of(profile)
             },
         )?;
         LoftyClient::with_key(&cfg, key.expose())
@@ -258,19 +284,23 @@ fn tool_err(e: CliError, account: &Account) -> ToolError {
     };
     let key_is_passed_in = matches!(account, Account::Env(_));
     match e.reason() {
-        // The vault, whose errors carry this CLI's own commands (`Keys::own_remedy`).
-        Some(KEY_UNUSABLE | ENTRY_UNREADABLE) => {
+        // A damaged or lost key, whose errors carry this CLI's own commands (`Keys::own_remedy`).
+        Some(KEY_UNUSABLE | Reason::CredentialUnreadable) => {
             return ToolError::other(e.message()).with_fix(format!(
                 "Ask the user to repair it in a terminal, then call again: {}",
                 e.remedy().unwrap_or_default()
             ));
         }
-        // A dialog nobody has answered: the key is there, so no new sign-in.
-        Some(Reason::CredentialUnreadable) => {
-            return ToolError::auth(e.message()).with_fix(
+        // A dialog denied or not answered, or a keyring that is not running: the key is
+        // there, so no new sign-in.
+        Some(Reason::KeyNotRead) => {
+            return ToolError::auth(e.message()).with_fix(if cfg!(target_os = "macos") {
                 "Ask the user to answer the keychain dialog for `lofty` on their computer with \
-                 Always Allow, then call again. A new sign-in is not needed",
-            );
+                 Always Allow, then call again. A new sign-in is not needed"
+            } else {
+                "Ask the user to unlock or start their desktop keyring, then call again. A new \
+                 sign-in is not needed"
+            });
         }
         // Lofty's trap (docs/api.md): a wrong key, and a path or id that does not exist,
         // can both answer 403.
@@ -312,7 +342,7 @@ fn tool_err(e: CliError, account: &Account) -> ToolError {
         }),
         CliError::NotFound(m) => ToolError::not_found(format!("Lofty has no such record: {m}"))
             .with_fix("Check property_id against lofty_account or lofty.ai, then call again"),
-        // A person's answer to a prompt, or a keyring that is not running: not a bad key.
+        // Not a read, which has a reason (above), and not a bad key.
         CliError::Keychain(m) => ToolError::other(format!("the keychain could not be used: {m}"))
             .with_fix(if cfg!(target_os = "macos") {
                 "Ask the user to allow `lofty` in the keychain prompt, or in Keychain Access, \
@@ -1099,7 +1129,7 @@ fn locate<A: Reads>(
                 Ok(None) | Err(_) => missing += 1,
             },
             Err(e) if e.reason() == Some(Reason::Forbidden) => missing += 1,
-            Err(e) if e.is_auth() || matches!(e, CliError::Keychain(_)) => return Err(e),
+            Err(e) if e.is_auth() || matches!(e.base(), CliError::Keychain(_)) => return Err(e),
             Err(CliError::NotFound(_)) => missing += 1,
             Err(_) => {
                 missing += 1;

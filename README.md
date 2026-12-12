@@ -65,9 +65,10 @@ These need no profile: `--help`, `--version`, `info`, `profiles …`, `config pa
 ```console
 $ lofty profiles list                         # names only (profile-list/v1)
 $ lofty profiles add work
-$ lofty profiles rename work job              # moves the profile's key with it
+$ lofty profiles rename work job              # the profile keeps its key
 $ lofty profiles remove job                   # asks first; --force to skip
 $ lofty profiles adopt home                   # name the key stored before profiles (see below)
+$ lofty profiles leftovers                    # keys no profile has; --remove <STORAGE_NAME>
 ```
 
 **Upgrading from 0.2.** Before 0.3 the CLI kept one key, in the keychain item `api-key`
@@ -508,7 +509,7 @@ release's `.mcpb` too.
 - **`--json`** on any command prints one machine-readable DTO to stdout, tagged
   with a `schema` field (e.g. `"schema":"rewards-programs/v1"`); diagnostics go
   to stderr, never mixed in.
-- **Exit codes:** `0` ok · `1` other failure, e.g. the profile was renamed or removed while the
+- **Exit codes:** `0` ok · `1` other failure, e.g. the profile was removed while the
   command worked on its key · `2` usage · `3` auth · `4` not found · `5` upstream, or another
   `lofty` held the config lock for 10 s or the key lock for 75 s (the config was not changed; run it again) ·
   `6` confirmation required (non-interactive without `--force`).

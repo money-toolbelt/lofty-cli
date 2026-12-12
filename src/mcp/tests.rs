@@ -824,20 +824,30 @@ fn the_instructions_name_the_accounts_own_fix() {
 fn a_damaged_vault_and_an_open_dialog_name_their_own_fix() {
     let says = failing_with(|| {
         CliError::Other("the vault entry does not decrypt".into())
-            .because(ENTRY_UNREADABLE)
+            .because(Reason::CredentialUnreadable)
             .with_remedy("replace it with `lofty --profile home auth login --overwrite`")
     });
     assert!(
         says.contains("`lofty --profile home auth login --overwrite`"),
         "{says}"
     );
-    let says = failing_with(|| {
-        CliError::Auth("the keychain has not yet answered".into())
-            .because(Reason::CredentialUnreadable)
-            .with_remedy("answer it")
-    });
-    assert!(says.contains("Always Allow"), "{says}");
-    assert!(!says.contains("auth login"), "{says}");
+    // Not answered, and denied.
+    for not_given in [
+        failing_with(|| {
+            CliError::Auth("the keychain has not yet answered".into())
+                .because(Reason::KeyNotRead)
+                .with_remedy("answer it")
+        }),
+        failing_with(|| CliError::Keychain("denied".into()).because(Reason::KeyNotRead)),
+    ] {
+        let fix = if cfg!(target_os = "macos") {
+            "Always Allow"
+        } else {
+            "desktop keyring"
+        };
+        assert!(not_given.contains(fix), "{not_given}");
+        assert!(!not_given.contains("auth login"), "{not_given}");
+    }
     let says = failing_with(|| CliError::Other("a file could not be read".into()));
     assert!(
         says.contains("`lofty --profile home auth status`"),
@@ -950,6 +960,53 @@ fn an_empty_named_variable_is_an_auth_error() {
     .unwrap();
     assert_eq!(e.exit_code(), 3);
     assert!(e.to_string().contains("--key-from-env"), "{e}");
+}
+
+/// A server stays with the profile it was started for: a rename changes nothing, one added
+/// under the old name is not served, and once its own is removed no key is read.
+#[test]
+fn a_server_serves_the_profile_it_was_started_for() {
+    use crate::profile::{store_key, update};
+    use pk_cli_auth::vault::{MemoryKeys, Vault};
+    use pk_cli_config::profile::ProfileName;
+    let dir = std::env::temp_dir().join(format!("lofty-mcp-pinned-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let store = || {
+        ConfigStore::new(crate::BIN)
+            .with_override(Some(dir.join("config.json")))
+            .with_lock_dir(&dir)
+    };
+    let name = |n: &str| ProfileName::parse(n).unwrap();
+    let change = |f: &dyn Fn(&mut Config)| {
+        update(&store(), |cfg| {
+            f(cfg);
+            Ok(())
+        })
+        .unwrap()
+    };
+    change(&|cfg| assert!(cfg.profiles.add(name("home"))));
+    let keys = Keys::new(
+        MemoryKeys::new(),
+        Vault::new(MemoryKeys::new(), dir.join("vault")),
+    );
+    let home = store().load::<Config>().unwrap().profiles;
+    let home = home.stored(&name("home")).unwrap();
+    store_key(&store(), &keys, &home, &Secret::new(dummy_key())).unwrap();
+    let account = Account::Profile("home".into());
+    let server = LiveSource::with_keys(store(), account, Some(keys)).unwrap();
+    assert!(server.open().is_ok());
+
+    change(&|cfg| {
+        cfg.profiles.rename(&name("home"), &name("main")).unwrap();
+        // It has no key, so a server that went by the name would find none.
+        cfg.profiles.add(name("home"));
+    });
+    assert!(server.open().is_ok());
+    change(&|cfg| assert!(cfg.profiles.remove(&name("main"))));
+    let e = server.open().err().unwrap();
+    assert!(e.message().contains("was removed"), "{e}");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 fn two_profiles() -> Result<pk_cli_config::profile::Profiles, CliError> {

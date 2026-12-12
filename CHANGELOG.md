@@ -4,6 +4,31 @@ All notable changes to `lofty-cli` are documented here, from 0.2.0 on. Newest fi
 project follows [SemVer](https://semver.org/); until 1.0, minors carry the breaking-change
 signal.
 
+## 0.4.0 — unreleased
+
+- **A profile's key is kept under a storage name that never changes** (`storage_name` in the config,
+  vault entry `<storage name>/api-key`), drawn when the profile is added. `profiles rename` is one
+  config write and moves no key, also while a command or `lofty mcp` runs for the profile, and a new
+  profile never finds the key an earlier one of its name left. Nothing changes on upgrade: a profile
+  added by 0.3 stays where it is.
+- **Going back to 0.3:** 0.3 refuses the config (exit 1, the file unchanged) once this version added,
+  adopted or renamed a profile, since it could take another profile's key. Before that, 0.3 reads it as
+  before. Copy `~/.config/lofty/config.json` first if you may go back; a profile added since the copy
+  needs `auth login` again in 0.3.
+- New `lofty profiles leftovers` lists the vault entries no profile has, and
+  `--remove <STORAGE_NAME>` deletes one after asking (`--force`).
+- `lofty mcp` serves the account it was started for. It looked the profile up by name on each call, so
+  after a rename another profile added under that name would have been served.
+- A keychain dialog that is denied or not answered is `error.reason` `key_not_read`. It was missing for
+  a denied one and `credential_unreadable` for one nobody answered. A vault entry that does not decrypt
+  is `credential_unreadable`, which was `vault_entry_unreadable`.
+- `auth login` and `auth set-credential` check that the key can be stored before they ask for it.
+- `profiles remove` needs no vault key, so a lost one does not stop it. It deletes the key and the
+  profile in one step that a sign-in running meanwhile waits for.
+- `auth login`, `auth set-credential` and `auth logout --forget` go on when the profile was renamed
+  while they ran. One that was removed is still exit 1.
+- cli-common v0.56.0, up from v0.51.0.
+
 ## 0.3.0 — 2026-12-12
 
 - **Breaking: `--profile <NAME>` is required on every command that touches an account.**
