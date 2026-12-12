@@ -365,7 +365,8 @@ fn a_key_given_in_place_of_its_variables_name_is_refused_and_not_repeated() {
 
 /// `lofty --profile home mcp`, through the config, the profile's slot and its vault, to a
 /// call: home has no key stored, so no keychain is read and nothing reaches Lofty. The
-/// error, its fix and the instructions name the profile.
+/// error and its fix name the profile. The instructions do not: they are given once, and
+/// it can be renamed.
 #[test]
 fn a_profiles_server_names_its_profile_in_what_to_do() {
     let (url, seen) = stub_api();
@@ -385,7 +386,11 @@ fn a_profiles_server_names_its_profile_in_what_to_do() {
     let fix = "`lofty --profile home auth login --overwrite`";
     let init = s.initialize();
     let instructions = init["result"]["instructions"].as_str().unwrap();
-    assert!(instructions.contains(fix), "{instructions}");
+    assert!(
+        instructions.contains(&fix.replace("home", "<NAME>")),
+        "{instructions}"
+    );
+    assert!(!instructions.contains("home"), "{instructions}");
     for (id, tool) in (1..).zip(["lofty_account", "lofty_orders"]) {
         let call = s.call(id, tool, json!({}));
         assert_eq!(call["result"]["isError"], true, "{call}");
